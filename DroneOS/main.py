@@ -159,6 +159,9 @@ class DroneOSApp:
             if env_perc is not None:
                 self.perception_cfg.enabled = env_perc.strip().lower() in ("1", "true", "yes")
                 self._perception_source = "env"
+        env_perc_src = os.environ.get("DRONEOS_PERCEPTION_SOURCE")
+        if env_perc_src:
+            self.perception_cfg.source = env_perc_src.strip().lower()
 
         # Perception Preflight Check
         repo_root = Path(__file__).resolve().parent.parent

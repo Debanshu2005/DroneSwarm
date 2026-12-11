@@ -11,6 +11,7 @@ SupplementaryGroups=video dialout
 WorkingDirectory=/home/pi/Projects/PhoneOS
 Environment="PYTHONPATH=/home/pi/Projects/PhoneOS"
 Environment="DRONEOS_PERCEPTION=1"
+Environment="DRONEOS_PERCEPTION_SOURCE=picamera2"
 
 # Resource constraints for Raspberry Pi
 CPUQuota=250%

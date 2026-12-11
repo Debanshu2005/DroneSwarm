@@ -1,5 +1,5 @@
 enabled: true
-source: "picamera2"
+source: "opencv"
 weights: "models/garbage.onnx"
 imgsz: 640
 confidence: 0.55
