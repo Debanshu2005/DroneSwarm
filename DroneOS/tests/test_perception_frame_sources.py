@@ -232,3 +232,26 @@ async def test_opencv_freshest_frame_with_slow_consumer():
         await pipe.stop()
         await src.close()
 
+
+@pytest.mark.asyncio
+async def test_picamera2_frame_source_mocked():
+    """Picamera2FrameSource captures frames and releases cleanly when mocked."""
+    from DroneOS.perception.frame_sources import Picamera2FrameSource
+
+    mock_cam = MagicMock()
+    mock_cam.create_preview_configuration.return_value = {"main": {"format": "RGB888", "size": (640, 480)}}
+    mock_cam.capture_array.return_value = np.full((480, 640, 3), 42, dtype=np.uint8)
+    mock_mod = MagicMock()
+    mock_mod.Picamera2.return_value = mock_cam
+
+    with patch.dict("sys.modules", {"picamera2": mock_mod}):
+        src = Picamera2FrameSource(width=640, height=480)
+        frame = await src.get_frame()
+        assert frame is not None
+        assert frame.image.shape == (480, 640, 3)
+        assert frame.metadata["backend"] == "picamera2"
+        assert src.negotiated_info["width"] == 640
+        await src.close()
+        mock_cam.stop.assert_called_once()
+        mock_cam.close.assert_called_once()
+

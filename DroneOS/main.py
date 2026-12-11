@@ -313,7 +313,12 @@ class DroneOSApp:
         if getattr(self, 'perception_cfg', None) and self.perception_cfg.enabled:
             try:
                 from DroneOS.perception.detector import GarbageDetector
-                from DroneOS.perception.frame_sources import AirSimFrameSource, OpenCVFrameSource, ImageFolderSource
+                from DroneOS.perception.frame_sources import (
+                    AirSimFrameSource,
+                    ImageFolderSource,
+                    OpenCVFrameSource,
+                    Picamera2FrameSource,
+                )
                 from DroneOS.perception.pipeline import PerceptionPipeline
 
                 repo_root = Path(__file__).resolve().parent.parent
@@ -332,6 +337,8 @@ class DroneOSApp:
                     )
                 elif src_type == "opencv":
                     frame_src = OpenCVFrameSource(device=cam_cfg.device)
+                elif src_type == "picamera2":
+                    frame_src = Picamera2FrameSource()
                 elif src_type == "folder":
                     default_img_dir = repo_root / "assets" / "perception" / "demo_images"
                     if not default_img_dir.exists():

@@ -78,10 +78,19 @@ def get_vcgencmd_throttled() -> Dict[str, Any]:
 
 
 def load_images_from_split(test_txt_path: Path, max_samples: Optional[int] = None) -> List[Path]:
-    """Parse YOLO test.txt and resolve image file paths."""
+    """Parse YOLO test.txt or directory of images and resolve image file paths."""
     base_dir = test_txt_path.parent
     if not test_txt_path.exists():
         raise FileNotFoundError(f"Test split file not found: {test_txt_path}")
+
+    if test_txt_path.is_dir():
+        exts = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+        image_paths = sorted(p for p in test_txt_path.iterdir() if p.is_file() and p.suffix.lower() in exts)
+        if max_samples:
+            image_paths = image_paths[:max_samples]
+        if not image_paths:
+            raise ValueError(f"No valid images found in directory {test_txt_path}")
+        return image_paths
 
     image_paths: List[Path] = []
     with open(test_txt_path, "r", encoding="utf-8") as f:

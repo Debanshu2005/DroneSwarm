@@ -21,7 +21,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from DroneOS.perception.detector import GarbageDetector
-from DroneOS.perception.frame_sources import ImageFolderSource, OpenCVFrameSource
+from DroneOS.perception.frame_sources import ImageFolderSource, OpenCVFrameSource, Picamera2FrameSource
 from DroneOS.perception.pipeline import PerceptionPipeline
 from DroneOS.perception.preflight import _get_runtime_versions, run_perception_preflight
 from DroneOS.shared.config.models import CameraConfig, PerceptionConfig
@@ -310,12 +310,22 @@ async def run_ground_test(args: argparse.Namespace) -> int:
             print(f"ERROR: No images found in folder '{folder_path}'.", file=sys.stderr)
             await frame_src.close()
             return 2
+    elif args.source == "picamera2":
+        frame_src = Picamera2FrameSource(
+            width=args.width or 1280,
+            height=args.height or 720,
+        )
+        if not await asyncio.to_thread(frame_src._ensure_open):
+            print(f"ERROR: Could not open Picamera2 ({frame_src.last_error}).", file=sys.stderr)
+            await frame_src.close()
+            return 2
     else:
         frame_src = OpenCVFrameSource(
             device=cam_device,
             width=args.width,
             height=args.height,
             fps=args.cam_fps,
+            prefer_mjpg=not args.no_mjpg,
         )
         if not await asyncio.to_thread(frame_src._ensure_open):
             print(f"ERROR: Could not open webcam device '{cam_device}' ({frame_src.last_error}).", file=sys.stderr)
@@ -657,7 +667,7 @@ async def run_ground_test(args: argparse.Namespace) -> int:
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Webcam ground test for DroneOS PerceptionPipeline.")
     p.add_argument("--camera", default="0", help="Camera index or path (default: 0)")
-    p.add_argument("--source", default="webcam", choices=["webcam", "folder"], help="Frame source (default: webcam)")
+    p.add_argument("--source", default="webcam", choices=["webcam", "folder", "picamera2"], help="Frame source (default: webcam)")
     p.add_argument("--folder", default=None, help="Folder path when --source folder is used")
     p.add_argument("--weights", default="models/garbage.pt", help="Weights path (.pt or .onnx)")
     p.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"], help="Inference device")
@@ -675,6 +685,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--width", type=int, default=None, help="Requested camera width")
     p.add_argument("--height", type=int, default=None, help="Requested camera height")
     p.add_argument("--cam-fps", type=float, default=None, help="Requested camera FPS")
+    p.add_argument("--no-mjpg", action="store_true", help="Disable MJPG fourcc request on OpenCV VideoCapture")
     p.add_argument("--preview", action="store_true", help="Open live OpenCV diagnostic preview window")
     p.add_argument("--preview-min-conf", type=float, default=0.15, help="Weak-tier min confidence for --preview display only")
     p.add_argument("--preview-record", default=None, help="Optional MP4 path to record annotated --preview stream")

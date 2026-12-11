@@ -347,6 +347,111 @@ class OpenCVFrameSource(FrameSource):
         self.last_error = None
 
 
+class Picamera2FrameSource(FrameSource):
+    """Acquires live frames from Raspberry Pi CSI camera via picamera2/libcamera."""
+
+    def __init__(
+        self,
+        width: int = 1280,
+        height: int = 720,
+        stall_timeout_s: float = 3.0,
+    ):
+        self.width = int(width)
+        self.height = int(height)
+        self.stall_timeout_s = float(stall_timeout_s)
+        self._picam = None
+        self.is_synthetic = False
+        self.backend_name = "picamera2"
+        self.negotiated_info: dict = {}
+        self.last_error: Optional[str] = None
+        self.last_capture_ms: float = 0.0
+        self.last_frame_monotonic: Optional[float] = None
+        self._opened_at_monotonic: Optional[float] = None
+
+    @property
+    def is_stalled(self) -> bool:
+        ref = self.last_frame_monotonic if self.last_frame_monotonic is not None else self._opened_at_monotonic
+        if ref is None:
+            return self.last_error is not None
+        return (time.monotonic() - ref) > self.stall_timeout_s
+
+    def _ensure_open(self) -> bool:
+        if self._picam is not None:
+            return True
+        try:
+            from picamera2 import Picamera2
+
+            cam = Picamera2()
+            # In picamera2, RGB888 produces 3-channel BGR byte order expected by OpenCV
+            cfg = cam.create_preview_configuration(
+                main={"format": "RGB888", "size": (self.width, self.height)}
+            )
+            cam.configure(cfg)
+            cam.start()
+            self._picam = cam
+            self._opened_at_monotonic = time.monotonic()
+            self.last_error = None
+            self.negotiated_info = {
+                "backend": "picamera2",
+                "width": self.width,
+                "height": self.height,
+                "fps": None,
+            }
+            logger.info("Picamera2FrameSource opened size=%dx%d", self.width, self.height)
+            return True
+        except Exception as e:
+            self.last_error = f"picamera2 open failed: {e}"
+            logger.warning("Picamera2FrameSource error: %s", e)
+            self._picam = None
+            return False
+
+    def _sync_capture(self) -> Optional[Frame]:
+        if not self._ensure_open():
+            return None
+        t_start = time.perf_counter()
+        try:
+            frame = self._picam.capture_array("main")
+            if frame is None:
+                self.last_error = "picamera2 returned None frame"
+                return None
+            capture_ms = (time.perf_counter() - t_start) * 1000.0
+            self.last_capture_ms = round(capture_ms, 2)
+            now_mono = time.monotonic()
+            self.last_frame_monotonic = now_mono
+            self.last_error = None
+            h, w = frame.shape[:2]
+            return Frame(
+                image=frame,
+                timestamp=time.time(),
+                metadata={
+                    "capture_ms": self.last_capture_ms,
+                    "monotonic_ts": now_mono,
+                    "backend": "picamera2",
+                    "width": w,
+                    "height": h,
+                },
+            )
+        except Exception as e:
+            self.last_error = f"picamera2 capture error: {e}"
+            logger.warning("Picamera2FrameSource capture error: %s", e)
+            return None
+
+    async def get_frame(self) -> Optional[Frame]:
+        return await asyncio.to_thread(self._sync_capture)
+
+    async def close(self) -> None:
+        if self._picam is not None:
+            try:
+                self._picam.stop()
+            except Exception:
+                pass
+            try:
+                self._picam.close()
+            except Exception:
+                pass
+            self._picam = None
+
+
 class ImageFolderSource(FrameSource):
     """
     Replays static images from a local folder for demonstrations and offline tests.
