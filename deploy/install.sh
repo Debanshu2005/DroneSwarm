@@ -23,7 +23,9 @@ if [ ! -f "$TEMPLATE_FILE" ]; then
 fi
 
 # Locate Python in venv
-if [ -f "$WORK_DIR/venv/bin/python" ]; then
+if [ -f "$WORK_DIR/.venv-pi/bin/python" ]; then
+    VENV_PYTHON="$WORK_DIR/.venv-pi/bin/python"
+elif [ -f "$WORK_DIR/venv/bin/python" ]; then
     VENV_PYTHON="$WORK_DIR/venv/bin/python"
 elif [ -f "$WORK_DIR/.venv/bin/python" ]; then
     VENV_PYTHON="$WORK_DIR/.venv/bin/python"
@@ -74,25 +76,53 @@ sed -e "s|__DRONE_NUM__|$DRONE_NUM|g" \
 
 sudo chmod 644 "$TARGET_SERVICE"
 
+# Generate and install phoneos-relay.service for mobile GCS WebSocket bridge
+RELAY_SERVICE="/etc/systemd/system/phoneos-relay.service"
+echo "Generating $RELAY_SERVICE..."
+cat <<EOF | sudo tee "$RELAY_SERVICE" > /dev/null
+[Unit]
+Description=PhoneOS Ground Control Relay Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$CURRENT_USER
+Group=$CURRENT_USER
+WorkingDirectory=$WORK_DIR
+Environment="PYTHONPATH=$WORK_DIR"
+ExecStart=$VENV_PYTHON relay/relay.py
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo chmod 644 "$RELAY_SERVICE"
+
 echo "Reloading systemd daemon..."
 sudo systemctl daemon-reload
 
-echo "Enabling service on boot..."
+echo "Enabling services on boot..."
 sudo systemctl enable "phoneos-drone${DRONE_NUM}.service"
+sudo systemctl enable "phoneos-relay.service"
 
-echo "Restarting service..."
+echo "Restarting services..."
 sudo systemctl restart "phoneos-drone${DRONE_NUM}.service"
+sudo systemctl restart "phoneos-relay.service"
 
 echo "======================================"
 echo "Deployment successful for Drone $DRONE_NUM (RPi 5)."
-echo "PhoneOS + ML Perception will start automatically on boot."
+echo "PhoneOS + ML Perception + Relay will start automatically on boot."
 echo "======================================"
 echo "To check live status:"
-echo "  sudo systemctl status phoneos-drone${DRONE_NUM}"
+echo "  sudo systemctl status phoneos-drone${DRONE_NUM} phoneos-relay"
 echo ""
 echo "To view live streaming logs:"
-echo "  sudo journalctl -u phoneos-drone${DRONE_NUM} -f"
+echo "  sudo journalctl -u phoneos-drone${DRONE_NUM} -u phoneos-relay -f"
 echo ""
-echo "To stop the background service:"
-echo "  sudo systemctl stop phoneos-drone${DRONE_NUM}"
+echo "To stop the background services:"
+echo "  sudo systemctl stop phoneos-drone${DRONE_NUM} phoneos-relay"
 echo "======================================"
