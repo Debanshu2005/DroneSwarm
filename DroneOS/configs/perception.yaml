@@ -1,6 +1,6 @@
 enabled: true
-source: "airsim"
-weights: "models/garbage.pt"
+source: "picamera2"
+weights: "models/garbage.onnx"
 imgsz: 640
 confidence: 0.55
 iou: 0.5

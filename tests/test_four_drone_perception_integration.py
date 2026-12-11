@@ -98,8 +98,9 @@ def test_missing_weights_file_reports_degraded_for_that_drone_only(tmp_path):
     # Mock ultralytics so valid weights doesn't fail on missing torch/ultralytics
     mock_ultralytics = MagicMock()
     mock_ultralytics.YOLO.return_value = MagicMock()
+    mock_ort = MagicMock()
 
-    with patch.dict("sys.modules", {"ultralytics": mock_ultralytics}):
+    with patch.dict("sys.modules", {"ultralytics": mock_ultralytics, "onnxruntime": mock_ort}):
         # Drone 1 with valid weights
         with patch("sys.argv", ["main.py", str(cfg1_dir)]):
             app1 = DroneOSApp()
@@ -189,8 +190,9 @@ def test_all_four_drones_startup_and_health_message_reports_perception_status_ok
     import logging
     mock_ultralytics = MagicMock()
     mock_ultralytics.YOLO.return_value = MagicMock()
+    mock_ort = MagicMock()
 
-    with patch.dict("sys.modules", {"ultralytics": mock_ultralytics}):
+    with patch.dict("sys.modules", {"ultralytics": mock_ultralytics, "onnxruntime": mock_ort}):
         for pkg_name, expected_drone_id, expected_vehicle_name in DRONE_SPECS:
             main_mod = __import__(f"{pkg_name}.main", fromlist=["DroneOSApp"])
             AppClass = main_mod.DroneOSApp
