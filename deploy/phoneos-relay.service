@@ -1,0 +1,19 @@
+[Unit]
+Description=PhoneOS Ground Control Relay Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/Projects/PhoneOS
+Environment="PYTHONPATH=/home/pi/Projects/PhoneOS"
+ExecStart=/home/pi/Projects/PhoneOS/.venv-pi/bin/python relay/relay.py
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
