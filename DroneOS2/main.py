@@ -162,6 +162,8 @@ class DroneOSApp:
         env_perc_src = os.environ.get("DRONEOS_PERCEPTION_SOURCE")
         if env_perc_src:
             self.perception_cfg.source = env_perc_src.strip().lower()
+        if "--allow-disarmed" in sys.argv or os.environ.get("DRONEOS_PERCEPTION_ALLOW_DISARMED", "").strip().lower() in ("1", "true", "yes"):
+            self.perception_cfg.require_armed = False
 
         # Perception Preflight Check
         repo_root = Path(__file__).resolve().parent.parent

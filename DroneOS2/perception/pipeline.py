@@ -358,6 +358,12 @@ class PerceptionPipeline:
                     await asyncio.sleep(0.05)
                     continue
 
+                if getattr(self.config, "require_armed", True):
+                    pre_telem = await self.fc.get_telemetry()
+                    if pre_telem is None or getattr(pre_telem, "armed_state", None) != "ARMED":
+                        await asyncio.sleep(0.1)
+                        continue
+
                 frame = await self.frame_source.get_frame()
                 if frame is not None and getattr(frame, "image", None) is not None:
                     # Sample telemetry immediately at capture time to pair pose directly with the frame
@@ -599,13 +605,14 @@ class PerceptionPipeline:
             logger.debug("Gate reject: Pre-capture telemetry is unavailable (None)")
             return
 
-        # Must be armed
-        is_armed = getattr(pre_telem, "armed_state", None) == "ARMED"
-        if not is_armed:
-            self.last_rejection_reason = f"VEHICLE_NOT_ARMED (armed_state='{getattr(pre_telem, 'armed_state', None)}')"
-            self.last_step_stats["rejection_reason"] = self.last_rejection_reason
-            logger.debug("Gate reject: Vehicle not armed (state=%s)", getattr(pre_telem, "armed_state", None))
-            return
+        # Must be armed (unless explicitly bypassed for ground/model-only test runs)
+        if getattr(self.config, "require_armed", True):
+            is_armed = getattr(pre_telem, "armed_state", None) == "ARMED"
+            if not is_armed:
+                self.last_rejection_reason = f"VEHICLE_NOT_ARMED (armed_state='{getattr(pre_telem, 'armed_state', None)}')"
+                self.last_step_stats["rejection_reason"] = self.last_rejection_reason
+                logger.debug("Gate reject: Vehicle not armed (state=%s)", getattr(pre_telem, "armed_state", None))
+                return
 
         # GPS fix valid
         if not getattr(pre_telem, "gps_valid", False):

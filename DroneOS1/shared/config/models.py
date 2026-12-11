@@ -124,6 +124,7 @@ class PerceptionConfig(BaseModel):
     warmup_frames: int = 3
     start_stagger_s: float = 0.25
     decoupled_capture: bool = True
+    require_armed: bool = True
     max_fps: float = 1.0
     min_altitude_m: float = 2.0
     max_tilt_deg: float = 20.0
