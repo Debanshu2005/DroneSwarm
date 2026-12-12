@@ -195,8 +195,10 @@ class TrackAggregator:
         hfov_deg: float = 90.0,
         mount_pitch_deg: float = 90.0,
         vehicle_artifact_mode: str = "auto",
+        session_generation: Optional[int] = None,
     ):
         self.drone_id = drone_id
+        self.session_generation = int(session_generation) if session_generation is not None else 1
         self.merge_radius_m = merge_radius_m
         self.min_hits = min_hits
         self.update_interval_s = update_interval_s
@@ -452,7 +454,7 @@ class TrackAggregator:
             else:
                 # Create a new candidate track
                 self._seq += 1
-                new_id = f"{self.drone_id}-g{self._seq:04d}"
+                new_id = f"{self.drone_id}-s{self.session_generation}-g{self._seq:04d}"
                 init_bearing = None
                 if det.drone_lat is not None and det.drone_lon is not None:
                     t_dn, t_de = lat_lon_to_meters(det.lat, det.lon, det.drone_lat, det.drone_lon)

@@ -281,7 +281,7 @@ def test_track_aggregator_min_hits_gating():
     emitted_2 = aggregator.update([det2], now=1002.0)
     assert len(emitted_2) == 1, "Second frame detection (hit=2) must emit a confirmed track"
     assert emitted_2[0].confidence == 0.62
-    assert emitted_2[0].id == "drone1-g0001"
+    assert emitted_2[0].id == "drone1-s1-g0001"
 
 
 def test_camera_frustum_and_visibility_coverage():

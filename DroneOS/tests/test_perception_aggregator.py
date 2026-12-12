@@ -31,7 +31,7 @@ def test_aggregator_new_and_update_emission():
     assert len(items2) == 1
     new_item = items2[0]
     assert new_item.status == "new"
-    assert new_item.id == "drone1-g0001"
+    assert new_item.id == "drone1-s1-g0001"
     assert new_item.hits == 2
     assert new_item.confidence == 0.8  # max confidence
     expected_lat = (0.8 * 22.314000 + 0.6 * 22.314008) / 1.4
@@ -48,7 +48,7 @@ def test_aggregator_new_and_update_emission():
     assert len(items4) == 1
     upd_item = items4[0]
     assert upd_item.status == "update"
-    assert upd_item.id == "drone1-g0001"
+    assert upd_item.id == "drone1-s1-g0001"
     assert upd_item.hits == 4
     assert upd_item.confidence == 0.9  # new max
 
@@ -83,11 +83,11 @@ def test_aggregator_max_tracks_eviction():
 
     assert len(agg.tracks) == 3
     # Tracks 0 and 1 should have been evicted; tracks 2, 3, 4 remain
-    assert "drone1-g0001" not in agg.tracks
-    assert "drone1-g0002" not in agg.tracks
-    assert "drone1-g0003" in agg.tracks
-    assert "drone1-g0004" in agg.tracks
-    assert "drone1-g0005" in agg.tracks
+    assert "drone1-s1-g0001" not in agg.tracks
+    assert "drone1-s1-g0002" not in agg.tracks
+    assert "drone1-s1-g0003" in agg.tracks
+    assert "drone1-s1-g0004" in agg.tracks
+    assert "drone1-s1-g0005" in agg.tracks
 
 
 def test_aggregator_repeated_frame_timestamp_rejection():

@@ -208,7 +208,7 @@ async def test_four_drone_concurrent_perception_isolation():
         msg = net.sent_messages[0]
         assert msg.sender_id == node_id
         assert len(msg.detections) == 1
-        assert msg.detections[0].id.startswith(f"{node_id}-g")
+        assert msg.detections[0].id.startswith(f"{node_id}-s1-g")
         assert msg.detections[0].label == "rubbish"
 
 

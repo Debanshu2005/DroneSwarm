@@ -63,7 +63,11 @@ assert(Object.keys(state3).length === 1, "Should merge close sighting from drone
 const merged = state3["drone1-g0001"];
 assert(merged.hits === 7, "Hits should be bumped by 3 (4 + 3 = 7)");
 assert(merged.seenBy.includes("drone1") && merged.seenBy.includes("drone2"), "seenBy should include both drone1 and drone2");
-assert(merged.lat === item1.lat && merged.lon === item1.lon, "Coordinates should NOT move when merged from other drone");
+assert(
+  Math.abs(merged.lat - (item1Update.lat + itemFromDrone2.lat) / 2) < 1e-7 &&
+  Math.abs(merged.lon - (item1Update.lon + itemFromDrone2.lon) / 2) < 1e-7,
+  "Coordinates should recompute from latest per-source positions when merged"
+);
 
 // 5. Far sighting (>2m) creates separate item
 const itemFar = { id: "drone2-g0002", label: "rubbish", confidence: 0.65, lat: 22.315000, lon: 87.310000, hits: 2 };
@@ -435,8 +439,9 @@ const stateAfterLocalSighting = mergeDetections(stateWithGlobal, [localSighting]
 assert(Object.keys(stateAfterLocalSighting).length === 1, "Must NOT duplicate: local track must merge into existing G-0ab2d222");
 assert(stateAfterLocalSighting["G-0ab2d222"] !== undefined, "G-0ab2d222 preserved as primary key");
 assert(stateAfterLocalSighting["drone2-g0001"] === undefined, "drone2-g0001 must not be added as a duplicate");
-assert(stateAfterLocalSighting["G-0ab2d222"].confidence === 0.85, "Confidence updated to 0.85");
-assert(stateAfterLocalSighting["G-0ab2d222"].hits === 12, "Hits incremented (10 + 2 = 12)");
+// Phase 2: GFS objects stay authoritative; local sightings must not alter confidence or inflate hits
+assert(stateAfterLocalSighting["G-0ab2d222"].confidence === 0.70, "GFS confidence preserved (not altered by local sighting)");
+assert(stateAfterLocalSighting["G-0ab2d222"].hits === 10, "GFS hits preserved (not inflated by local sighting)");
 assert(stateAfterLocalSighting["G-0ab2d222"].seenBy.includes("drone2"), "drone2 added to seenBy");
 
 // Case B: Global object arrives and subsumes an existing local track within 2m
@@ -467,7 +472,8 @@ const stateAfterGlobalArrival = mergeDetections(stateWithLocal, [globalArrival],
 assert(Object.keys(stateAfterGlobalArrival).length === 1, "Must NOT duplicate: global object must subsume local track");
 assert(stateAfterGlobalArrival["G-467e474f"] !== undefined, "G-467e474f exists");
 assert(stateAfterGlobalArrival["drone1-g0001"] === undefined, "drone1-g0001 must be pruned");
-assert(stateAfterGlobalArrival["G-467e474f"].hits === 13, "Hits folded in (8 + 5 = 13)");
+// Phase 2: GFS objects stay authoritative; subsuming local track must not inflate G- hits
+assert(stateAfterGlobalArrival["G-467e474f"].hits === 8, "GFS hits preserved (not inflated by subsumed local track)");
 assert(stateAfterGlobalArrival["G-467e474f"].seenBy.includes("drone1"), "seenBy preserved from local track");
 
 // Case C: Reconcile snapshot subsumes an existing local track within 2m

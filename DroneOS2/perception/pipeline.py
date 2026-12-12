@@ -80,6 +80,7 @@ class PerceptionPipeline:
             hfov_deg=cam_hfov,
             mount_pitch_deg=cam_mount_pitch,
             vehicle_artifact_mode=artifact_mode,
+            session_generation=session_generation,
         )
         if artifact_mode == "off":
             logger.info("[%s] Vehicle-artifact rejection active mode=off (disabled)", drone_id)

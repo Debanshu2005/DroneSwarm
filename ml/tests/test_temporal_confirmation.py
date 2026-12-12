@@ -96,7 +96,7 @@ def test_multi_drone_track_id_namespace_isolation():
     emitted1 = agg1.update([det], now=10.0)
     emitted2 = agg2.update([det], now=10.0)
 
-    assert emitted1[0].id.startswith("drone1-g")
-    assert emitted2[0].id.startswith("drone2-g")
+    assert emitted1[0].id.startswith("drone1-s1-g")
+    assert emitted2[0].id.startswith("drone2-s1-g")
     assert emitted1[0].id != emitted2[0].id
 

@@ -154,6 +154,22 @@ export function mergeDetections(
     delete nextById[dismissedId];
   }
 
+  // Build sourceId -> markerKey lookup so moved sources still update their merged marker
+  const sourceToKey = {};
+  for (const [key, obj] of Object.entries(nextById)) {
+    sourceToKey[key] = key;
+    if (obj && obj.sourceHits && typeof obj.sourceHits === 'object') {
+      for (const sid of Object.keys(obj.sourceHits)) {
+        sourceToKey[sid] = key;
+      }
+    }
+    if (obj && obj.sourcePositions && typeof obj.sourcePositions === 'object') {
+      for (const sid of Object.keys(obj.sourcePositions)) {
+        sourceToKey[sid] = key;
+      }
+    }
+  }
+
   for (const rawItem of items) {
     if (!isValidDetectionItem(rawItem)) continue;
     const itemId = rawItem.id || rawItem.global_id;
@@ -208,9 +224,12 @@ export function mergeDetections(
       }
     }
 
-    // 3. LIFECYCLE RULE: Version-Aware Update for Existing ID
-    if (nextById[itemId]) {
-      const existing = nextById[itemId];
+    // 3. LIFECYCLE RULE: Version-Aware Update for Existing ID (or mapped sourceId)
+    const mappedExistingKey = nextById[itemId]
+      ? itemId
+      : (!isGlobalCandidate && sourceToKey[itemId] && nextById[sourceToKey[itemId]] ? sourceToKey[itemId] : null);
+    if (mappedExistingKey) {
+      const existing = nextById[mappedExistingKey];
       const existingVersion = existing.version !== undefined ? Number(existing.version) : null;
 
       // Reject delayed older version updates for the same object
@@ -221,21 +240,54 @@ export function mergeDetections(
       const seenBy = Array.isArray(existing.seenBy) ? [...existing.seenBy] : [existing.reportingDrone || droneId];
       if (!seenBy.includes(droneId)) seenBy.push(droneId);
 
-      const isGlobal = itemId.startsWith('G-') || Boolean(rawItem.global_id);
+      const isGlobal = mappedExistingKey.startsWith('G-') || Boolean(existing.global_id) || isGlobalCandidate;
 
-      let resolvedLifecycle = existing.lifecycle_state || LifecycleState.CONFIRMED;
-      if (incomingLifecycle === LifecycleState.CONFIRMED) {
-        resolvedLifecycle = LifecycleState.CONFIRMED;
-      } else if (!existing.lifecycle_state) {
-        resolvedLifecycle = incomingLifecycle;
+      if (isGlobal && !isGlobalCandidate) {
+        // GFS objects stay authoritative: local updates must not change G- position, state, or inflate hits
+        nextById[mappedExistingKey] = {
+          ...existing,
+          lastSeen: nowMs,
+          seenBy,
+        };
+        continue;
       }
 
-      nextById[itemId] = {
+      let resolvedLifecycle = existing.lifecycle_state || LifecycleState.PROVISIONAL;
+      let resolvedMethod = rawItem.confirmation_method || existing.confirmation_method || null;
+      if (incomingLifecycle === LifecycleState.CONFIRMED) {
+        resolvedLifecycle = LifecycleState.CONFIRMED;
+      } else if (!isGlobal && seenBy.length >= 2) {
+        resolvedLifecycle = LifecycleState.CONFIRMED;
+        resolvedMethod = 'APP_MULTI_DRONE';
+      }
+
+      const nextSourceHits = isGlobal
+        ? existing.sourceHits
+        : { ...(existing.sourceHits || { [mappedExistingKey]: Number(existing.hits || 1) }), [itemId]: Number(rawItem.hits || 1) };
+      const nextSourcePositions = isGlobal
+        ? existing.sourcePositions
+        : { ...(existing.sourcePositions || { [mappedExistingKey]: { lat: Number(existing.lat), lon: Number(existing.lon) } }), [itemId]: { lat: Number(rawItem.lat), lon: Number(rawItem.lon) } };
+
+      let updatedLat = isGlobal ? Number(rawItem.lat) : existing.lat;
+      let updatedLon = isGlobal ? Number(rawItem.lon) : existing.lon;
+      let updatedHits = isGlobal ? Math.max(existing.hits, Number(rawItem.hits || 1)) : existing.hits;
+      if (!isGlobal && nextSourceHits && nextSourcePositions) {
+        updatedHits = Object.values(nextSourceHits).reduce((acc, v) => acc + Number(v || 0), 0);
+        const posVals = Object.values(nextSourcePositions);
+        if (posVals.length > 0) {
+          updatedLat = posVals.reduce((acc, p) => acc + Number(p.lat), 0) / posVals.length;
+          updatedLon = posVals.reduce((acc, p) => acc + Number(p.lon), 0) / posVals.length;
+        }
+      }
+
+      nextById[mappedExistingKey] = {
         ...existing,
-        lat: isGlobal ? Number(rawItem.lat) : existing.lat,
-        lon: isGlobal ? Number(rawItem.lon) : existing.lon,
+        lat: updatedLat,
+        lon: updatedLon,
         confidence: Math.max(existing.confidence, Number(rawItem.confidence)),
-        hits: Math.max(existing.hits, Number(rawItem.hits || 1)),
+        hits: updatedHits,
+        sourceHits: nextSourceHits,
+        sourcePositions: nextSourcePositions,
         lastSeen: nowMs,
         seenBy,
         altitude_agl: rawItem.altitude_agl !== undefined ? rawItem.altitude_agl : existing.altitude_agl,
@@ -244,23 +296,23 @@ export function mergeDetections(
         gfs_instance_id: rawItem.gfs_instance_id || existing.gfs_instance_id || null,
         status: rawItem.status || existing.status || 'ACTIVE',
         lifecycle_state: resolvedLifecycle,
-        confirmation_method: rawItem.confirmation_method || existing.confirmation_method || null,
+        confirmation_method: resolvedMethod,
         provisional_reason: (resolvedLifecycle === LifecycleState.CONFIRMED) ? null : (rawItem.provisional_reason || existing.provisional_reason || null),
       };
+      sourceToKey[itemId] = mappedExistingKey;
 
       if (isGlobal) {
-        // Subsume any co-located local tracks that coincide with this global object
+        // Subsume any co-located local tracks that coincide with this global object without inflating G- hits
         for (const [key, locObj] of Object.entries(nextById)) {
-          if (key === itemId) continue;
+          if (key === mappedExistingKey) continue;
           if (key.startsWith('G-') || locObj.global_id) continue;
           const d = calculateDistance(Number(rawItem.lat), Number(rawItem.lon), locObj.lat, locObj.lon);
           if (d <= MULTI_DRONE_MERGE_RADIUS_M) {
             if (Array.isArray(locObj.seenBy)) {
               for (const s of locObj.seenBy) {
-                if (!nextById[itemId].seenBy.includes(s)) nextById[itemId].seenBy.push(s);
+                if (!nextById[mappedExistingKey].seenBy.includes(s)) nextById[mappedExistingKey].seenBy.push(s);
               }
             }
-            nextById[itemId].hits += Number(locObj.hits || 1);
             delete nextById[key];
           }
         }
@@ -299,15 +351,47 @@ export function mergeDetections(
       const seenBy = Array.isArray(existing.seenBy) ? [...existing.seenBy] : [existing.reportingDrone || droneId];
       if (!seenBy.includes(droneId)) seenBy.push(droneId);
 
+      const matchedIsGlobal = matchedKey.startsWith('G-') || Boolean(existing.global_id);
+      if (matchedIsGlobal) {
+        // GFS objects stay authoritative: local updates must not change G- position, state, or inflate hits
+        nextById[matchedKey] = {
+          ...existing,
+          lastSeen: nowMs,
+          seenBy,
+        };
+        continue;
+      }
+
+      const nextSourceHits = {
+        ...(existing.sourceHits || { [matchedKey]: Number(existing.hits || 1) }),
+        [itemId]: Number(rawItem.hits || 1),
+      };
+      const nextSourcePositions = {
+        ...(existing.sourcePositions || { [matchedKey]: { lat: Number(existing.lat), lon: Number(existing.lon) } }),
+        [itemId]: { lat: Number(rawItem.lat), lon: Number(rawItem.lon) },
+      };
+      const totalHits = Object.values(nextSourceHits).reduce((acc, v) => acc + Number(v || 0), 0);
+      const posVals = Object.values(nextSourcePositions);
+      const avgLat = posVals.reduce((acc, p) => acc + Number(p.lat), 0) / posVals.length;
+      const avgLon = posVals.reduce((acc, p) => acc + Number(p.lon), 0) / posVals.length;
+
+      const isConfirmed = seenBy.length >= 2 || existing.lifecycle_state === LifecycleState.CONFIRMED;
       nextById[matchedKey] = {
         ...existing,
+        lat: avgLat,
+        lon: avgLon,
         confidence: Math.max(existing.confidence, Number(rawItem.confidence)),
-        hits: existing.hits + Number(rawItem.hits || 1),
+        hits: totalHits,
+        sourceHits: nextSourceHits,
+        sourcePositions: nextSourcePositions,
         lastSeen: nowMs,
         seenBy,
         synthetic: Boolean(existing.synthetic || syntheticFlag),
-        lifecycle_state: existing.lifecycle_state || LifecycleState.PROVISIONAL,
+        lifecycle_state: isConfirmed ? LifecycleState.CONFIRMED : LifecycleState.PROVISIONAL,
+        confirmation_method: seenBy.length >= 2 ? (existing.confirmation_method || 'APP_MULTI_DRONE') : existing.confirmation_method,
+        provisional_reason: isConfirmed ? null : (existing.provisional_reason || 'SINGLE_DRONE'),
       };
+      sourceToKey[itemId] = matchedKey;
       continue;
     }
 
@@ -319,6 +403,8 @@ export function mergeDetections(
       lat: Number(rawItem.lat),
       lon: Number(rawItem.lon),
       hits: Number(rawItem.hits || 1),
+      sourceHits: isGlobalObject ? undefined : { [itemId]: Number(rawItem.hits || 1) },
+      sourcePositions: isGlobalObject ? undefined : { [itemId]: { lat: Number(rawItem.lat), lon: Number(rawItem.lon) } },
       altitude_agl: rawItem.altitude_agl !== undefined ? rawItem.altitude_agl : null,
       firstSeen: nowMs,
       lastSeen: nowMs,
@@ -332,6 +418,7 @@ export function mergeDetections(
       confirmation_method: rawItem.confirmation_method || null,
       provisional_reason: rawItem.provisional_reason || (incomingLifecycle === LifecycleState.PROVISIONAL ? 'SINGLE_DRONE' : null),
     };
+    sourceToKey[itemId] = itemId;
 
     if (isGlobalObject) {
       // If switching GFS instances, replace old G- markers within 2m from a different gfs_instance_id
@@ -357,7 +444,6 @@ export function mergeDetections(
               if (!nextById[itemId].seenBy.includes(s)) nextById[itemId].seenBy.push(s);
             }
           }
-          nextById[itemId].hits += Number(locObj.hits || 1);
           delete nextById[key];
         }
       }
@@ -584,7 +670,6 @@ export function reconcileSnapshot(
             if (!next[id].seenBy.includes(s)) next[id].seenBy.push(s);
           }
         }
-        next[id].hits = Math.max(next[id].hits, (next[id].hits || 0) + (locObj.hits || 1));
         delete next[key];
       }
     }
