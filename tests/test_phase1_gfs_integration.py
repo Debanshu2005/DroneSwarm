@@ -30,7 +30,7 @@ def test_1c_start_scripts_use_shared_gfs_db():
     repo_root = Path(__file__).resolve().parents[1]
     for i in range(1, 5):
         txt = (repo_root / f"start_drone{i}.py").read_text(encoding="utf-8")
-        assert '"--gfs-db-path", "data/gfs.db"' in txt
+        assert '"--gfs-db-path", os.environ.get("GFS_DB_PATH", "data/gfs.db")' in txt
         assert f"gfs_drone{i}.db" not in txt
 
 

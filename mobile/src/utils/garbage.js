@@ -727,6 +727,14 @@ export function isEventCoveredByWatermark(msg, watermarkEventSeq = 0) {
   return Number.isFinite(seq) && seq > 0 && wm > 0 && seq <= wm;
 }
 
+export function shouldReplayBufferedDetection(event, snapshot, sourceUrl) {
+  if (!event.isGfsMsg) return true;
+  if (sourceUrl && event.sourceUrl && event.sourceUrl !== sourceUrl) return false;
+  const instance = event.msg.gfs_instance_id;
+  if (snapshot.gfs_instance_id && instance && instance !== snapshot.gfs_instance_id) return false;
+  return !isEventCoveredByWatermark(event.msg, snapshot.watermark_event_id);
+}
+
 /**
  * Pick the next connected relay URL when the current primary relay disconnects.
  */

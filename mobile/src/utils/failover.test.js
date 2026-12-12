@@ -3,6 +3,7 @@ import {
   mergeDetections,
   reconcileSnapshot,
   selectNextConnectedRelay,
+  shouldReplayBufferedDetection,
 } from './garbage.js';
 
 function assert(cond, msg) {
@@ -108,7 +109,17 @@ const newerEvt = { event_id: 'evt-bbb', event_seq: 6, detections: [{
 assert(isEventCoveredByWatermark(coveredEvt, backupSnapshot.watermark_event_id) === true, 'event_seq 4 <= watermark 5 is dropped');
 assert(isEventCoveredByWatermark(newerEvt, backupSnapshot.watermark_event_id) === false, 'event_seq 6 > watermark 5 is kept');
 
-garbage = mergeDetections(garbage, newerEvt.detections, 'gfs', 10000, dismissedIds, false, tombstones, dismissedPositions);
+const buffered = [
+  { sourceUrl: nextPrimary, isGfsMsg: true, msg: { ...coveredEvt, gfs_instance_id: 'gfs-backup-inst' } },
+  { sourceUrl: nextPrimary, isGfsMsg: true, msg: { ...newerEvt, gfs_instance_id: 'gfs-backup-inst' } },
+  { sourceUrl: 'ws://192.168.1.101:8080', isGfsMsg: true, msg: { ...newerEvt, event_seq: 99 } },
+  { sourceUrl: nextPrimary, isGfsMsg: true, msg: { ...newerEvt, gfs_instance_id: 'gfs-before-restart' } },
+  { sourceUrl: 'ws://192.168.1.101:8080', isGfsMsg: false, msg: { detections: [] } },
+];
+const replay = buffered.filter(event => shouldReplayBufferedDetection(event, backupSnapshot, nextPrimary));
+assert(replay.length === 2 && replay[0] === buffered[1] && replay[1] === buffered[4],
+  'Replay newer events from the backup GFS and keep local drone detections');
+garbage = mergeDetections(garbage, replay[0].msg.detections, 'gfs', 10000, dismissedIds, false, tombstones, dismissedPositions);
 assert(garbage['G-live-2'] !== undefined, 'Newer live event after watermark is applied');
 
 console.log('Task 2 Relay Failover & EventSeq Watermark Tests Passed!');

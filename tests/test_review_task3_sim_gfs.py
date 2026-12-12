@@ -8,7 +8,10 @@ import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
 import websockets
+
+from gfs.config import GFSConfig
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -30,6 +33,7 @@ def test_start_drone1_spawns_gfs_in_sim_mode(monkeypatch):
 
     monkeypatch.setenv("DRONEOS_PROFILE", "sim")
     monkeypatch.delenv("DRONEOS_EXTERNAL_RELAY", raising=False)
+    monkeypatch.delenv("DRONEOS_EXTERNAL_GFS", raising=False)
     monkeypatch.setattr("sys.argv", ["start_drone1.py"])
 
     fake_app = MagicMock()
@@ -47,15 +51,16 @@ def test_start_drone1_spawns_gfs_in_sim_mode(monkeypatch):
     assert mock_popen.call_count == 2
     gfs_call = mock_popen.call_args_list[1]
     assert gfs_call.args[0][-2:] == ["-m", "gfs.service"]
-    assert gfs_call.kwargs["env"]["GFS_OUTBOX_TARGETS"] == "127.0.0.1:14650"
-    assert gfs_call.kwargs["env"]["GFS_DB_PATH"] == "data/gfs.db"
+    assert gfs_call.kwargs["cwd"] == REPO_ROOT
 
 
-def test_start_drone1_skips_gfs_when_inbox_port_in_use(monkeypatch):
+@pytest.mark.parametrize("externally_managed", [False, True])
+def test_start_drone1_skips_gfs_when_already_managed(monkeypatch, externally_managed):
     import start_drone1
 
     monkeypatch.setenv("DRONEOS_PROFILE", "sim")
     monkeypatch.delenv("DRONEOS_EXTERNAL_RELAY", raising=False)
+    monkeypatch.setenv("DRONEOS_EXTERNAL_GFS", "1" if externally_managed else "0")
     monkeypatch.setattr("sys.argv", ["start_drone1.py"])
 
     fake_app = MagicMock()
@@ -65,7 +70,7 @@ def test_start_drone1_skips_gfs_when_inbox_port_in_use(monkeypatch):
 
     with patch("subprocess.Popen", return_value=fake_proc) as mock_popen, \
          patch("start_drone1.wait_for_relay_ready"), \
-         patch("start_drone1._is_udp_port_in_use", return_value=True), \
+         patch("start_drone1._is_udp_port_in_use", return_value=not externally_managed), \
          patch("asyncio.run"), \
          patch("DroneOS.main.DroneOSApp", return_value=fake_app):
         start_drone1.main()
@@ -73,9 +78,36 @@ def test_start_drone1_skips_gfs_when_inbox_port_in_use(monkeypatch):
     assert mock_popen.call_count == 1
 
 
-def test_sim_relay_and_gfs_deliver_live_detection_over_ws(tmp_path: Path):
+def test_sim_gfs_routes_to_all_four_relays_by_default(monkeypatch):
+    monkeypatch.setenv("DRONEOS_PROFILE", "sim")
+    monkeypatch.delenv("GFS_OUTBOX_TARGETS", raising=False)
+    assert GFSConfig.load().outbox_targets == [f"127.0.0.1:{port}" for port in range(14650, 14654)]
+    monkeypatch.setenv("GFS_OUTBOX_TARGETS", "127.0.0.1:12345")
+    assert GFSConfig.load().outbox_targets == ["127.0.0.1:12345"]
+
+
+def test_swarm_launcher_owns_shared_gfs(monkeypatch):
+    from scripts import run_sim_swarm
+
+    monkeypatch.delenv("DRONEOS_EXTERNAL_RELAY", raising=False)
+    monkeypatch.delenv("DRONEOS_EXTERNAL_GFS", raising=False)
+    monkeypatch.setattr(sys, "argv", ["run_sim_swarm.py", "--drones", "2", "--stagger", "0"])
+    with patch.object(run_sim_swarm.subprocess, "Popen") as popen, \
+         patch.object(run_sim_swarm.time, "sleep", side_effect=KeyboardInterrupt):
+        run_sim_swarm.main()
+
+    gfs_call, *drone_calls = popen.call_args_list
+    assert gfs_call.args[0][-2:] == ["-m", "gfs.service"]
+    assert gfs_call.kwargs["env"]["DRONEOS_PROFILE"] == "sim"
+    assert len(drone_calls) == 2
+    assert all(call.kwargs["env"]["DRONEOS_EXTERNAL_GFS"] == "1" for call in drone_calls)
+
+
+@pytest.mark.parametrize("relay_index", [0, 1], ids=["primary-only", "backup-only"])
+def test_sim_relay_and_gfs_deliver_live_detection_over_ws(tmp_path: Path, relay_index):
     ws_port = _free_tcp_port()
-    relay_udp_port = _free_udp_port()
+    relay_udp_ports = [_free_udp_port(), _free_udp_port()]
+    relay_udp_port = relay_udp_ports[relay_index]
     gfs_inbox_port = _free_udp_port()
     gfs_ack_port = _free_udp_port()
     gfs_db = tmp_path / "gfs.db"
@@ -85,7 +117,7 @@ def test_sim_relay_and_gfs_deliver_live_detection_over_ws(tmp_path: Path):
     env = os.environ.copy()
     env.pop("DRONE_NET_SECRET", None)
     env.pop("RELAY_AUTH_TOKEN", None)
-    env["PYTHONPATH"] = str(REPO_ROOT)
+    env.pop("PYTHONPATH", None)
 
     relay_proc = subprocess.Popen(
         [
@@ -111,6 +143,7 @@ def test_sim_relay_and_gfs_deliver_live_detection_over_ws(tmp_path: Path):
             "--allow-duplicate-ips",
         ],
         env=env,
+        cwd=tmp_path,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -120,12 +153,13 @@ def test_sim_relay_and_gfs_deliver_live_detection_over_ws(tmp_path: Path):
     gfs_env["GFS_LOCK_PATH"] = str(gfs_lock)
     gfs_env["GFS_INBOX_UDP_PORT"] = str(gfs_inbox_port)
     gfs_env["GFS_ACK_UDP_PORT"] = str(gfs_ack_port)
-    gfs_env["GFS_OUTBOX_TARGETS"] = f"127.0.0.1:{relay_udp_port}"
+    gfs_env["GFS_OUTBOX_TARGETS"] = ",".join(f"127.0.0.1:{port}" for port in relay_udp_ports)
     gfs_env["GFS_BATCH_INTERVAL_MS"] = "100"
 
     gfs_proc = subprocess.Popen(
         [sys.executable, "-u", "-m", "gfs.service"],
         env=gfs_env,
+        cwd=REPO_ROOT,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

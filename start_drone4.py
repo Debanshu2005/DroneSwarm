@@ -109,10 +109,11 @@ def main():
                           "--udp-target", "drone3=127.0.0.1:14552",
                           "--udp-target", "drone4=127.0.0.1:14553",
                           "--relay-ack-db", "data/relay_acks_drone4.db",
-                          "--gfs-db-path", "data/gfs.db",
+                          "--gfs-db-path", os.environ.get("GFS_DB_PATH", "data/gfs.db"),
                           "--allow-duplicate-ips"]
         relay_proc = subprocess.Popen(
             [sys.executable, "-u", str(relay_script)] + relay_args,
+            cwd=relay_script.parent.parent,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL
         )

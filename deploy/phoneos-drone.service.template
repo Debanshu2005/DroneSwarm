@@ -11,6 +11,7 @@ SupplementaryGroups=video dialout
 WorkingDirectory=__WORK_DIR__
 Environment="PYTHONPATH=__WORK_DIR__"
 Environment="DRONEOS_PERCEPTION=1"
+Environment="DRONEOS_PERCEPTION_SOURCE=__CAMERA_SOURCE__"
 Environment="DRONEOS_EXTERNAL_RELAY=1"
 
 # Raspberry Pi 5 Resource Constraints (4GB/8GB RAM, Quad Cortex-A76)

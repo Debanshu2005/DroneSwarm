@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -eo pipefail
 
 echo "======================================"
 echo "PhoneOS Swarm RPi 5 Deploy & Autostart"
@@ -22,24 +22,57 @@ if [ ! -f "$TEMPLATE_FILE" ]; then
     exit 1
 fi
 
-# Locate Python in venv (never fall back to system python3)
-if [ -f "$WORK_DIR/.venv-pi/bin/python" ]; then
-    VENV_PYTHON="$WORK_DIR/.venv-pi/bin/python"
-elif [ -f "$WORK_DIR/venv/bin/python" ]; then
-    VENV_PYTHON="$WORK_DIR/venv/bin/python"
-elif [ -f "$WORK_DIR/.venv/bin/python" ]; then
-    VENV_PYTHON="$WORK_DIR/.venv/bin/python"
-else
-    echo "Error: No virtual environment found (.venv-pi, venv, or .venv) in $WORK_DIR."
-    echo "Create one first, for example: python3 -m venv .venv-pi"
-    exit 1
-fi
-
 START_SCRIPT="start_drone${DRONE_NUM}.py"
 if [ ! -f "$WORK_DIR/$START_SCRIPT" ]; then
     echo "Error: $START_SCRIPT not found in $WORK_DIR. Please specify drone number 1-4."
     exit 1
 fi
+
+CAMERA_SOURCE=${DRONEOS_PERCEPTION_SOURCE:-opencv}
+if [ -z "${DRONEOS_PERCEPTION_SOURCE:-}" ] && grep -q 'DRONEOS_PERCEPTION_SOURCE=picamera2' "deploy/phoneos-drone${DRONE_NUM}.service" 2>/dev/null; then
+    CAMERA_SOURCE=picamera2
+fi
+case "$CAMERA_SOURCE" in
+    opencv|picamera2|airsim|folder) ;;
+    *) echo "Error: Unknown perception source '$CAMERA_SOURCE'."; exit 1 ;;
+esac
+
+VENV_DIR=""
+for candidate in .venv-pi venv .venv; do
+    if [ -x "$WORK_DIR/$candidate/bin/python" ]; then
+        VENV_DIR="$WORK_DIR/$candidate"
+        break
+    fi
+done
+
+SYSTEM_PACKAGES=()
+if [ -z "$VENV_DIR" ]; then
+    SYSTEM_PACKAGES+=(python3-venv)
+fi
+if [ "$CAMERA_SOURCE" = "picamera2" ] && ! python3 -c 'from picamera2 import Picamera2' 2>/dev/null; then
+    SYSTEM_PACKAGES+=(python3-picamera2)
+fi
+if [ "${#SYSTEM_PACKAGES[@]}" -gt 0 ]; then
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends "${SYSTEM_PACKAGES[@]}"
+fi
+
+if [ -z "$VENV_DIR" ]; then
+    VENV_DIR="$WORK_DIR/.venv-pi"
+    if [ "$CAMERA_SOURCE" = "picamera2" ]; then
+        python3 -m venv --system-site-packages "$VENV_DIR"
+    else
+        python3 -m venv "$VENV_DIR"
+    fi
+elif [ "$CAMERA_SOURCE" = "picamera2" ] && ! "$VENV_DIR/bin/python" -c 'from picamera2 import Picamera2' 2>/dev/null; then
+    # Keep an existing isolated environment intact when the camera needs system packages.
+    VENV_DIR="$WORK_DIR/.venv-pi-camera"
+    if [ ! -x "$VENV_DIR/bin/python" ]; then
+        sudo apt-get install -y --no-install-recommends python3-venv
+        python3 -m venv --system-site-packages "$VENV_DIR"
+    fi
+fi
+VENV_PYTHON="$VENV_DIR/bin/python"
 
 echo "Configuration:"
 echo "  Drone Number:       $DRONE_NUM"
@@ -54,7 +87,7 @@ echo ""
 echo "Configuring hardware device permissions (dialout, video)..."
 sudo usermod -a -G dialout,video "$CURRENT_USER" || true
 
-# Install dependencies if Python virtual environment exists
+# Install dependencies in the service virtual environment
 echo "Installing and updating Python dependencies..."
 ARCH=$(uname -m 2>/dev/null || echo "")
 IS_PI=false
@@ -97,11 +130,13 @@ if ! "$VENV_PYTHON" -c "import onnxruntime, scipy, websockets"; then
     exit 1
 fi
 
-UNIT_FILE_CHECK="deploy/phoneos-drone${DRONE_NUM}.service"
-if grep -q "DRONEOS_PERCEPTION_SOURCE=picamera2" "$TEMPLATE_FILE" "$UNIT_FILE_CHECK" 2>/dev/null || [ "${DRONEOS_PERCEPTION_SOURCE:-}" = "picamera2" ]; then
-    if ! "$VENV_PYTHON" -c "import picamera2" 2>/dev/null; then
-        echo "Warning: DRONEOS_PERCEPTION_SOURCE=picamera2 is configured, but 'import picamera2' failed in $VENV_PYTHON."
-    fi
+if [ "$CAMERA_SOURCE" = "picamera2" ] && ! "$VENV_PYTHON" -c "from picamera2 import Picamera2"; then
+    echo "Error: Picamera2 import failed in $VENV_PYTHON."
+    exit 1
+fi
+if [ "$CAMERA_SOURCE" = "opencv" ] && ! "$VENV_PYTHON" -c "import cv2"; then
+    echo "Error: OpenCV import failed in $VENV_PYTHON."
+    exit 1
 fi
 
 # Generate service file from template
@@ -111,6 +146,7 @@ sed -e "s|__DRONE_NUM__|$DRONE_NUM|g" \
     -e "s|__WORK_DIR__|$WORK_DIR|g" \
     -e "s|__VENV_PYTHON__|$VENV_PYTHON|g" \
     -e "s|__START_SCRIPT__|$START_SCRIPT|g" \
+    -e "s|__CAMERA_SOURCE__|$CAMERA_SOURCE|g" \
     "$TEMPLATE_FILE" | sudo tee "$TARGET_SERVICE" > /dev/null
 
 sudo chmod 644 "$TARGET_SERVICE"

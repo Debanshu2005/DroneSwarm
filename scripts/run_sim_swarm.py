@@ -32,27 +32,34 @@ def main():
 
     procs = []
     log_files = []
-    for i in range(1, args.drones + 1):
-        script_name = f"start_drone{i}.py"
-        script_path = REPO_ROOT / script_name
-        if not script_path.exists():
-            print(f"Warning: {script_name} not found, skipping Drone{i}")
-            continue
-
-        print(f"Starting Drone{i} ({script_name})...")
-        stdout_dest = None
-        if log_dir:
-            lf = open(log_dir / f"drone{i}.log", "w", encoding="utf-8")
-            log_files.append(lf)
-            stdout_dest = lf
-        p = subprocess.Popen([sys.executable, "-u", str(script_path)], cwd=str(REPO_ROOT), env=env, stdout=stdout_dest, stderr=subprocess.STDOUT)
-        procs.append((f"Drone{i}", p))
-
-        if i < args.drones and args.stagger > 0:
-            time.sleep(args.stagger)
-
-    print(f"\nAll {len(procs)} drones launched. Press Ctrl+C to stop.")
     try:
+        external_relay = env.get("DRONEOS_EXTERNAL_RELAY", "").strip().lower() in ("1", "true", "yes")
+        if not external_relay and env.get("DRONEOS_EXTERNAL_GFS") != "1":
+            print("Starting shared simulation GFS...")
+            gfs_proc = subprocess.Popen([sys.executable, "-u", "-m", "gfs.service"], cwd=REPO_ROOT, env=env.copy())
+            procs.append(("GFS", gfs_proc))
+            env["DRONEOS_EXTERNAL_GFS"] = "1"
+
+        for i in range(1, args.drones + 1):
+            script_name = f"start_drone{i}.py"
+            script_path = REPO_ROOT / script_name
+            if not script_path.exists():
+                print(f"Warning: {script_name} not found, skipping Drone{i}")
+                continue
+
+            print(f"Starting Drone{i} ({script_name})...")
+            stdout_dest = None
+            if log_dir:
+                lf = open(log_dir / f"drone{i}.log", "w", encoding="utf-8")
+                log_files.append(lf)
+                stdout_dest = lf
+            p = subprocess.Popen([sys.executable, "-u", str(script_path)], cwd=str(REPO_ROOT), env=env, stdout=stdout_dest, stderr=subprocess.STDOUT)
+            procs.append((f"Drone{i}", p))
+
+            if i < args.drones and args.stagger > 0:
+                time.sleep(args.stagger)
+
+        print("\nSimulation launch complete. Press Ctrl+C to stop.")
         while True:
             time.sleep(0.5)
             if log_dir and (log_dir / "stop.flag").exists():

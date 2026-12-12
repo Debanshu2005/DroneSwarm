@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import hmac
 import os
+import sys
 import time
 
 logging.basicConfig(level=logging.DEBUG, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -14,6 +15,10 @@ logger = logging.getLogger("PhoneOS_Relay")
 
 import sqlite3
 from pathlib import Path
+
+if __package__ in (None, ""):
+    # The launchers and systemd units also support running this file directly.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 try:
     from DroneOS.perception.diagnostics import log_relay_fwd
@@ -410,6 +415,8 @@ class UdpWebsocketRelay:
                 con = sqlite3.connect(self.gfs_db_path, timeout=5.0)
                 con.row_factory = sqlite3.Row
                 cur = con.cursor()
+                # Objects and the outbox watermark must describe the same database state.
+                cur.execute("BEGIN")
                 try:
                     meta_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'gfs_instance_id'").fetchone()
                     if meta_row:

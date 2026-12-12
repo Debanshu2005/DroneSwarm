@@ -77,6 +77,9 @@ class GFSConfig(BaseModel):
                 if isinstance(loaded, dict):
                     data.update(loaded)
 
+        if os.environ.get("DRONEOS_PROFILE") in ("sim", "test"):
+            data.setdefault("outbox_targets", [f"127.0.0.1:{port}" for port in range(14650, 14654)])
+
         # Environment variable overrides
         env_mappings: Dict[str, Union[str, Tuple[str, Any]]] = {
             "GFS_DB_PATH": "db_path",

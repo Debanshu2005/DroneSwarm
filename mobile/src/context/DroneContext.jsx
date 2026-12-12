@@ -9,7 +9,7 @@ import {
   loadPersistedTombstones,
   savePersistedTombstones,
   reconcileSnapshot,
-  isEventCoveredByWatermark,
+  shouldReplayBufferedDetection,
   selectNextConnectedRelay
 } from '../utils/garbage';
 
@@ -205,7 +205,6 @@ export const DroneProvider = ({ children }) => {
   const snapshotTimeoutRef = useRef(null);
   const snapshotGfsInstanceIdRef = useRef(null);
   const eventBufferRef = useRef([]);
-  const snapshotWatermarkRef = useRef(0);
   const snapshotRevisionRef = useRef(0);
   useEffect(() => {
     dismissedGarbageIdsRef.current = dismissedGarbageIds;
@@ -389,7 +388,7 @@ export const DroneProvider = ({ children }) => {
       manager.addConnection(wsUrl);
     }
 
-    const flushBufferedDetections = (applyWatermark = false) => {
+    const flushBufferedDetections = () => {
       if (snapshotTimeoutRef.current) {
         clearTimeout(snapshotTimeoutRef.current);
         snapshotTimeoutRef.current = null;
@@ -402,9 +401,6 @@ export const DroneProvider = ({ children }) => {
       setGarbage(prev => {
         let current = prev;
         for (const item of buffered) {
-          if (applyWatermark && isEventCoveredByWatermark(item.msg, snapshotWatermarkRef.current)) {
-            continue;
-          }
           current = mergeDetections(
             current,
             item.msg.detections,
@@ -425,6 +421,9 @@ export const DroneProvider = ({ children }) => {
 
     const requestSnapshotFrom = (targetUrl) => {
       if (!targetUrl) return;
+      eventBufferRef.current = eventBufferRef.current.filter(item =>
+        !item.isGfsMsg || !item.sourceUrl || item.sourceUrl === targetUrl
+      );
       isSnapshotPendingRef.current = true;
       const reqId = `snap-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
       currentSnapshotRequestIdRef.current = reqId;
@@ -434,7 +433,7 @@ export const DroneProvider = ({ children }) => {
       snapshotTimeoutRef.current = setTimeout(() => {
         if (isSnapshotPendingRef.current) {
           console.warn("GFS snapshot request timed out after 3000ms; flushing buffered detections");
-          flushBufferedDetections(false);
+          flushBufferedDetections();
         }
       }, 3000);
       try {
@@ -463,12 +462,12 @@ export const DroneProvider = ({ children }) => {
           } else {
             primaryGfsRelayUrlRef.current = null;
             if (isSnapshotPendingRef.current || eventBufferRef.current.length > 0) {
-              flushBufferedDetections(false);
+              flushBufferedDetections();
             }
           }
         } else if (!anyConnected) {
           if (isSnapshotPendingRef.current || eventBufferRef.current.length > 0) {
-            flushBufferedDetections(false);
+            flushBufferedDetections();
           }
         }
       }
@@ -476,7 +475,7 @@ export const DroneProvider = ({ children }) => {
         if (!primaryGfsRelayUrlRef.current || !manager.connections[primaryGfsRelayUrlRef.current]?.connected) {
           primaryGfsRelayUrlRef.current = url;
         }
-        if (!isSnapshotPendingRef.current) {
+        if (url === primaryGfsRelayUrlRef.current && !isSnapshotPendingRef.current) {
           requestSnapshotFrom(url);
         }
       }
@@ -752,7 +751,7 @@ export const DroneProvider = ({ children }) => {
 
       // Buffer incoming detection events while snapshot request is in flight
       if (isSnapshotPendingRef.current) {
-        eventBufferRef.current.push({ msg, droneId, isSynthetic, now });
+        eventBufferRef.current.push({ msg, droneId, isSynthetic, now, sourceUrl, isGfsMsg });
         return;
       }
 
@@ -796,9 +795,8 @@ export const DroneProvider = ({ children }) => {
           return;
         }
       }
-      if (currentSnapshotRequestIdRef.current && msg.request_id && msg.request_id !== currentSnapshotRequestIdRef.current) {
+      if (msg.request_id && msg.request_id !== currentSnapshotRequestIdRef.current) {
         console.debug("Ignoring mismatched snapshot response", msg.request_id, "expected", currentSnapshotRequestIdRef.current);
-        flushBufferedDetections(false);
         return;
       }
       if (snapshotTimeoutRef.current) {
@@ -808,12 +806,8 @@ export const DroneProvider = ({ children }) => {
       currentSnapshotRequestIdRef.current = null;
       isSnapshotPendingRef.current = false;
 
-      let scopeReset = false;
       if (msg.gfs_instance_id && snapshotGfsInstanceIdRef.current && msg.gfs_instance_id !== snapshotGfsInstanceIdRef.current) {
         snapshotRevisionRef.current = 0;
-        snapshotWatermarkRef.current = 0;
-        eventBufferRef.current = [];
-        scopeReset = true;
       }
       if (msg.gfs_instance_id) {
         snapshotGfsInstanceIdRef.current = msg.gfs_instance_id;
@@ -822,21 +816,14 @@ export const DroneProvider = ({ children }) => {
       const incomingRev = Number(msg.snapshot_revision || 0);
       if (incomingRev > 0 && incomingRev < snapshotRevisionRef.current) {
         console.warn("Ignoring stale snapshot response with revision", incomingRev, "expected >=", snapshotRevisionRef.current);
-        flushBufferedDetections(false);
+        flushBufferedDetections();
         return;
-      }
-      if (incomingRev > snapshotRevisionRef.current) {
-        eventBufferRef.current = [];
       }
       snapshotRevisionRef.current = Math.max(snapshotRevisionRef.current, incomingRev);
       const watermarkId = Number(msg.watermark_event_id || 0);
       const isCleared = Boolean(msg.cleared);
-      if (isCleared) {
-        snapshotWatermarkRef.current = 0;
-        eventBufferRef.current = [];
-      } else {
-        snapshotWatermarkRef.current = scopeReset ? watermarkId : Math.max(snapshotWatermarkRef.current, watermarkId);
-      }
+      const buffered = isCleared ? [] : eventBufferRef.current;
+      eventBufferRef.current = [];
 
       setGarbage(prev => {
         let current = reconcileSnapshot(
@@ -851,28 +838,18 @@ export const DroneProvider = ({ children }) => {
           isCleared
         );
 
-        // Process buffered events arriving while snapshot was in flight
-        const buffered = [...eventBufferRef.current];
-        eventBufferRef.current = [];
-        isSnapshotPendingRef.current = false;
-
-        if (!isCleared) {
-          for (const item of buffered) {
-            // Check if event is covered by snapshot watermark
-            if (isEventCoveredByWatermark(item.msg, snapshotWatermarkRef.current)) {
-              continue;
-            }
-            current = mergeDetections(
-              current,
-              item.msg.detections,
-              item.droneId,
-              item.now,
-              dismissedGarbageIdsRef.current,
-              item.isSynthetic,
-              tombstonesRef.current,
-              dismissedPositionsRef.current
-            );
-          }
+        for (const item of buffered) {
+          if (!shouldReplayBufferedDetection(item, msg, sourceUrl)) continue;
+          current = mergeDetections(
+            current,
+            item.msg.detections,
+            item.droneId,
+            item.now,
+            dismissedGarbageIdsRef.current,
+            item.isSynthetic,
+            tombstonesRef.current,
+            dismissedPositionsRef.current
+          );
         }
 
         savePersistedGarbage(typeof window !== 'undefined' ? window.localStorage : null, current);
