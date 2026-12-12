@@ -6,6 +6,7 @@ and Outbox Event Delivery.
 
 from __future__ import annotations
 import hashlib
+from DroneOS.shared.protocol.messages import canonical_signature_payload, sign_payload_dict
 import hmac
 import math
 import json
@@ -82,9 +83,7 @@ class GFSService:
 
     @staticmethod
     def _signature_payload(msg_dict: Dict[str, Any]) -> bytes:
-        payload = dict(msg_dict)
-        payload.pop("hmac_sig", None)
-        return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return canonical_signature_payload(msg_dict)
 
     def _verify_incoming_packet(self, msg_dict: Dict[str, Any], addr: Any) -> bool:
         secret = os.getenv("DRONE_NET_SECRET")
@@ -105,16 +104,7 @@ class GFSService:
         return True
 
     def _sign_outgoing_packet(self, msg_dict: Dict[str, Any]) -> Dict[str, Any]:
-        secret = os.getenv("DRONE_NET_SECRET")
-        if not secret:
-            return msg_dict
-        signed = dict(msg_dict)
-        signed["hmac_sig"] = hmac.new(
-            secret.encode("utf-8"),
-            self._signature_payload(signed),
-            hashlib.sha256,
-        ).hexdigest()
-        return signed
+        return sign_payload_dict(msg_dict, os.getenv("DRONE_NET_SECRET"))
 
     def process_fusion_batch(self, now_ms: Optional[int] = None) -> Dict[str, Any]:
         """

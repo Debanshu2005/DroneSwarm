@@ -1,14 +1,13 @@
 import asyncio
 import hashlib
 import hmac
-import json
 import os
 import socket
 from pydantic import ValidationError
 from typing import Callable, Coroutine, Any, List, Optional
 
 from DroneOS.shared.communication.interfaces import INetworkAdapter, IMessageSerializer
-from DroneOS.shared.protocol.messages import BaseMessage
+from DroneOS.shared.protocol.messages import BaseMessage, canonical_signature_payload
 from DroneOS.shared.utils.logger import setup_logger
 
 logger = setup_logger("UdpNetworkNode")
@@ -43,7 +42,7 @@ class UdpNetworkAdapter(INetworkAdapter):
 
     def _signature_payload(self, message: BaseMessage) -> bytes:
         payload = message.model_dump(mode="json", exclude={"hmac_sig"})
-        return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return canonical_signature_payload(payload)
 
     def _sign_message(self, message: BaseMessage) -> BaseMessage:
         if not self.net_secret:

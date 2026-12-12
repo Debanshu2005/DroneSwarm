@@ -1,3 +1,6 @@
+import hashlib
+import hmac
+import json
 from enum import Enum
 from pydantic import BaseModel, Field
 from typing import Optional, Any, Dict, List
@@ -278,4 +281,28 @@ class DetectionMessage(BaseMessage):
 
 class PerceptionClearMessage(BaseMessage):
     msg_type: MessageType = MessageType.PERCEPTION_CLEAR
+
+
+class GfsClearMessage(BaseMessage):
+    msg_type: str = "gfs_clear"
+
+
+def canonical_signature_payload(msg_dict: Dict[str, Any]) -> bytes:
+    """Return canonical UTF-8 JSON bytes used for HMAC signing and verification."""
+    payload = dict(msg_dict)
+    payload.pop("hmac_sig", None)
+    return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def sign_payload_dict(msg_dict: Dict[str, Any], secret: Optional[str]) -> Dict[str, Any]:
+    """Sign a serialized message dict in canonical form when secret is set."""
+    if not secret:
+        return dict(msg_dict)
+    signed = dict(msg_dict)
+    signed["hmac_sig"] = hmac.new(
+        secret.encode("utf-8"),
+        canonical_signature_payload(signed),
+        hashlib.sha256,
+    ).hexdigest()
+    return signed
 

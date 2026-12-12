@@ -20,6 +20,13 @@ try:
 except ImportError:
     log_relay_fwd = None
 
+from DroneOS.shared.protocol.messages import (
+    GfsClearMessage,
+    PerceptionClearMessage,
+    canonical_signature_payload,
+    sign_payload_dict,
+)
+
 def init_relay_ack_db(db_path: str):
     """Initializes the durable SQLite ledger for relay ACK persistence."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -87,20 +94,10 @@ class UdpWebsocketRelay:
             logger.warning(f"Could not init relay ack db: {e}")
 
     def _signature_payload(self, msg_dict: dict) -> bytes:
-        payload = dict(msg_dict)
-        payload.pop("hmac_sig", None)
-        return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return canonical_signature_payload(msg_dict)
 
     def _sign_message_dict(self, msg_dict: dict) -> dict:
-        if not self.net_secret:
-            return msg_dict
-        signed = dict(msg_dict)
-        signed["hmac_sig"] = hmac.new(
-            self.net_secret.encode("utf-8"),
-            self._signature_payload(signed),
-            hashlib.sha256
-        ).hexdigest()
-        return signed
+        return sign_payload_dict(msg_dict, self.net_secret)
 
     def _verify_message_dict(self, msg_dict: dict, addr: tuple) -> bool:
         if not self.net_secret:
@@ -582,11 +579,8 @@ class UdpWebsocketRelay:
         # Broadcast clear to every Pi's GFS on UDP 41458 and perception_clear to all drones
         if self.transport:
             now_ts = time.time()
-            clear_pkt = self._sign_message_dict({
-                "msg_type": "gfs_clear",
-                "sender_id": "relay",
-                "timestamp": now_ts,
-            })
+            gfs_clear_msg = GfsClearMessage(sender_id="relay", timestamp=now_ts)
+            clear_pkt = self._sign_message_dict(gfs_clear_msg.model_dump(mode="json", exclude={"hmac_sig"}))
             encoded_gfs = json.dumps(clear_pkt).encode("utf-8")
             for target_host in dict.fromkeys([self.udp_broadcast_addr, "127.0.0.1"]):
                 if target_host:
@@ -595,11 +589,8 @@ class UdpWebsocketRelay:
                     except Exception as e:
                         logger.warning(f"Failed sending gfs_clear to {target_host}:41458: {e}")
 
-            drone_clear_pkt = self._sign_message_dict({
-                "msg_type": "perception_clear",
-                "sender_id": "gs_01",
-                "timestamp": now_ts,
-            })
+            drone_clear_msg = PerceptionClearMessage(sender_id="gs_01", timestamp=now_ts)
+            drone_clear_pkt = self._sign_message_dict(drone_clear_msg.model_dump(mode="json", exclude={"hmac_sig"}))
             encoded_drone = json.dumps(drone_clear_pkt).encode("utf-8")
             drone_targets = set()
             if self.udp_target_host:
