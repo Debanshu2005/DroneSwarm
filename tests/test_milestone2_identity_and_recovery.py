@@ -177,7 +177,9 @@ def test_local_track_id_reuse_after_provisional_retirement(m2_env):
         ingest_raw_packet(con, pkt1, cfg, now_ms=1000)
     service.process_fusion_batch(now_ms=1000)
 
-    # 2. Advance clock past TTL (now_ms=5000 > 1000 + 3000)
+    # 2. Explicitly set expires_at_ms to test retirement -> track ID reuse
+    with get_db(db_file) as con:
+        con.execute("UPDATE global_objects SET expires_at_ms = 4000")
     res_exp = service.process_fusion_batch(now_ms=5000)
     assert res_exp["provisional_expired"] == 1
     assert res_exp["active_provisional_count"] == 0

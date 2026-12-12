@@ -761,4 +761,55 @@ assert(boundedMixedState["item-mix-0"] === undefined, "Requirement 12: Oldest dr
 assert(boundedMixedState["item-mix-509"] !== undefined, "Requirement 12: Newest retained");
 
 console.log("Section 3: PhoneOS Provisional Detection Lifecycle Suite (12 Requirements) Passed 100%!");
+
+// --- Phase 1f & 1g: No 0.70 fallback + GFS instance switch + dismissed position ---
+{
+  const g1 = mergeDetections({}, [{
+    id: "G-100",
+    global_id: "G-100",
+    gfs_instance_id: "gfs-inst-1",
+    label: "rubbish",
+    lat: 47.6400,
+    lon: -122.1400,
+    confidence: 0.90,
+    source_drones: ["drone1"],
+    version: 1,
+    status: "ACTIVE"
+  }], "gfs", 50000);
+  assert(g1["G-100"].lifecycle_state === LifecycleState.PROVISIONAL, "Single-drone 0.90 G- object without explicit CONFIRMED stays PROVISIONAL");
+  assert(g1["G-100"].provisional_reason === "SINGLE_DRONE", "Provisional reason defaults to SINGLE_DRONE");
+
+  // Switch to gfs-inst-2 within 2m -> replaces G-100 with G-200
+  const g2 = mergeDetections(g1, [{
+    id: "G-200",
+    global_id: "G-200",
+    gfs_instance_id: "gfs-inst-2",
+    label: "rubbish",
+    lat: 47.640005,
+    lon: -122.140005,
+    confidence: 0.90,
+    lifecycle_state: LifecycleState.PROVISIONAL,
+    version: 1,
+    status: "ACTIVE"
+  }], "gfs", 51000);
+  assert(g2["G-100"] === undefined, "Old G-100 from gfs-inst-1 replaced within 2m on switch");
+  assert(g2["G-200"] !== undefined, "New G-200 from gfs-inst-2 kept");
+
+  // Dismissed position stays dismissed within 2m across GFS switch
+  const dismissedPos = [{ id: "G-200", lat: 47.640005, lon: -122.140005 }];
+  const g3 = mergeDetections({}, [{
+    id: "G-300",
+    global_id: "G-300",
+    gfs_instance_id: "gfs-inst-3",
+    label: "rubbish",
+    lat: 47.640006,
+    lon: -122.140006,
+    confidence: 0.90,
+    lifecycle_state: LifecycleState.PROVISIONAL,
+    version: 1,
+    status: "ACTIVE"
+  }], "gfs", 52000, new Set(["G-200"]), false, {}, dismissedPos);
+  assert(g3["G-300"] === undefined, "Dismissed position within 2m stays dismissed across GFS switch");
+}
+
 console.log("All garbage utility, recovery, and provisional lifecycle tests passed successfully!");

@@ -143,9 +143,11 @@ export function mergeDetections(
   nowMs = Date.now(),
   dismissedIds = new Set(),
   isSynthetic = false,
-  tombstones = {}
+  tombstones = {},
+  dismissedPositions = []
 ) {
   const dismissedSet = dismissedIds instanceof Set ? dismissedIds : new Set(dismissedIds || []);
+  const dismissedPosList = Array.isArray(dismissedPositions) ? dismissedPositions : [];
   const nextById = { ...prevById };
 
   for (const dismissedId of dismissedSet) {
@@ -156,6 +158,13 @@ export function mergeDetections(
     if (!isValidDetectionItem(rawItem)) continue;
     const itemId = rawItem.id || rawItem.global_id;
     if (dismissedSet.has(itemId)) continue;
+    const isGlobalCandidate = String(itemId).startsWith('G-') || Boolean(rawItem.global_id);
+    if (
+      isGlobalCandidate &&
+      dismissedPosList.some((p) => p && calculateDistance(Number(rawItem.lat), Number(rawItem.lon), Number(p.lat), Number(p.lon)) <= 2.0)
+    ) {
+      continue;
+    }
     const isRetired = rawItem.status === 'RETIRED' || rawItem.event_type === 'GLOBAL_OBJECT_RETIRED';
     const incomingVersion = rawItem.version !== undefined ? Number(rawItem.version) : 0;
 
@@ -191,14 +200,9 @@ export function mergeDetections(
       if (isRetired) {
         incomingLifecycle = LifecycleState.RETIRED;
       } else if (rawItem.global_id || itemId.startsWith('G-')) {
-        // Fallback: If lifecycle_state is not explicitly provided on a global object, check corroboration
+        // Fallback: If lifecycle_state is not explicitly provided on a global object, check multi-drone corroboration
         const hasMultiDrone = (Array.isArray(rawItem.source_drones) && rawItem.source_drones.length >= 2) || (rawItem.source_count && rawItem.source_count >= 2);
-        const hasHighConf = Number(rawItem.confidence) >= 0.70;
-        if (hasMultiDrone || hasHighConf) {
-          incomingLifecycle = LifecycleState.CONFIRMED;
-        } else {
-          incomingLifecycle = LifecycleState.PROVISIONAL;
-        }
+        incomingLifecycle = hasMultiDrone ? LifecycleState.CONFIRMED : LifecycleState.PROVISIONAL;
       } else {
         incomingLifecycle = LifecycleState.PROVISIONAL;
       }
@@ -237,6 +241,7 @@ export function mergeDetections(
         altitude_agl: rawItem.altitude_agl !== undefined ? rawItem.altitude_agl : existing.altitude_agl,
         synthetic: Boolean(existing.synthetic || syntheticFlag),
         version: rawItem.version !== undefined ? Math.max(incomingVersion, existingVersion || 0) : existing.version,
+        gfs_instance_id: rawItem.gfs_instance_id || existing.gfs_instance_id || null,
         status: rawItem.status || existing.status || 'ACTIVE',
         lifecycle_state: resolvedLifecycle,
         confirmation_method: rawItem.confirmation_method || existing.confirmation_method || null,
@@ -321,13 +326,26 @@ export function mergeDetections(
       seenBy: [droneId],
       synthetic: syntheticFlag,
       version: rawItem.version !== undefined ? incomingVersion : undefined,
+      gfs_instance_id: rawItem.gfs_instance_id || null,
       status: rawItem.status || 'ACTIVE',
       lifecycle_state: incomingLifecycle,
       confirmation_method: rawItem.confirmation_method || null,
-      provisional_reason: rawItem.provisional_reason || (incomingLifecycle === LifecycleState.PROVISIONAL ? 'SINGLE_DRONE_LOW_CONFIDENCE' : null),
+      provisional_reason: rawItem.provisional_reason || (incomingLifecycle === LifecycleState.PROVISIONAL ? 'SINGLE_DRONE' : null),
     };
 
     if (isGlobalObject) {
+      // If switching GFS instances, replace old G- markers within 2m from a different gfs_instance_id
+      const incomingGfsId = rawItem.gfs_instance_id || null;
+      if (incomingGfsId) {
+        for (const [key, oldObj] of Object.entries(nextById)) {
+          if (key === itemId) continue;
+          if ((key.startsWith('G-') || oldObj.global_id) && oldObj.gfs_instance_id && oldObj.gfs_instance_id !== incomingGfsId) {
+            if (calculateDistance(Number(rawItem.lat), Number(rawItem.lon), oldObj.lat, oldObj.lon) <= 2.0) {
+              delete nextById[key];
+            }
+          }
+        }
+      }
       // Subsume any co-located local tracks that were created before this global object arrived
       for (const [key, locObj] of Object.entries(nextById)) {
         if (key === itemId) continue;
@@ -455,9 +473,12 @@ export function reconcileSnapshot(
   tombstones = {},
   snapshotTombstones = {},
   watermarkEventId = 0,
-  dismissedIds = new Set()
+  dismissedIds = new Set(),
+  dismissedPositions = [],
+  snapshotGfsInstanceId = null
 ) {
   const dismissedSet = dismissedIds instanceof Set ? dismissedIds : new Set(dismissedIds || []);
+  const dismissedPosList = Array.isArray(dismissedPositions) ? dismissedPositions : [];
   const next = { ...currentGarbage };
 
   for (const dismissedId of dismissedSet) {
@@ -490,6 +511,11 @@ export function reconcileSnapshot(
     if (!rawObj || typeof rawObj !== 'object') continue;
     const id = rawObj.id || rawObj.global_id;
     if (!id || dismissedSet.has(id)) continue;
+    if (
+      dismissedPosList.some((p) => p && calculateDistance(Number(rawObj.lat), Number(rawObj.lon), Number(p.lat), Number(p.lon)) <= 2.0)
+    ) {
+      continue;
+    }
     const incomingVer = Number(rawObj.version !== undefined ? rawObj.version : 0);
 
     // Check tombstone: if retired locally at >= snapshot version, drop snapshot object
@@ -510,10 +536,11 @@ export function reconcileSnapshot(
     }
 
     const incomingLifecycle = rawObj.lifecycle_state || (
-      ((Array.isArray(rawObj.source_drones) && rawObj.source_drones.length >= 2) || Number(rawObj.confidence || 0) >= 0.70)
+      (Array.isArray(rawObj.source_drones) && rawObj.source_drones.length >= 2)
         ? LifecycleState.CONFIRMED
         : LifecycleState.PROVISIONAL
     );
+    const objGfsId = rawObj.gfs_instance_id || snapshotGfsInstanceId || null;
     next[id] = {
       id,
       label: rawObj.label || 'rubbish',
@@ -527,12 +554,24 @@ export function reconcileSnapshot(
       reportingDrone: 'GFS',
       seenBy: rawObj.source_drones || ['GFS'],
       version: incomingVer,
+      gfs_instance_id: objGfsId,
       status: rawObj.status || 'ACTIVE',
       lifecycle_state: incomingLifecycle,
       confirmation_method: rawObj.confirmation_method || null,
-      provisional_reason: rawObj.provisional_reason || (incomingLifecycle === LifecycleState.PROVISIONAL ? 'SINGLE_DRONE_LOW_CONFIDENCE' : null),
+      provisional_reason: rawObj.provisional_reason || (incomingLifecycle === LifecycleState.PROVISIONAL ? 'SINGLE_DRONE' : null),
       watermark_event_id: watermarkEventId
     };
+
+    if (objGfsId) {
+      for (const [key, oldObj] of Object.entries(next)) {
+        if (key === id) continue;
+        if ((key.startsWith('G-') || oldObj.global_id) && oldObj.gfs_instance_id && oldObj.gfs_instance_id !== objGfsId) {
+          if (calculateDistance(Number(rawObj.lat), Number(rawObj.lon), oldObj.lat, oldObj.lon) <= 2.0) {
+            delete next[key];
+          }
+        }
+      }
+    }
 
     // Subsume any co-located local tracks that coincide with this authoritative global object
     for (const [key, locObj] of Object.entries(next)) {

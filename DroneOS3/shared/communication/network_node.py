@@ -207,6 +207,17 @@ class UdpNetworkAdapter(INetworkAdapter):
         except OSError as e:
             logger.exception(f"Failed to transmit message: {e}")
 
+    async def send_to_address(self, host: str, port: int, message: BaseMessage) -> None:
+        if not self.transport:
+            logger.warning("Attempted to send message while adapter is stopped.")
+            return
+        try:
+            data = self.serializer.serialize(self._sign_message(message))
+            self.transport.sendto(data, (host, int(port)))
+            logger.debug(f"Packet sent (Direct UDP) to {host}:{int(port)}")
+        except OSError as e:
+            logger.warning(f"Failed to transmit direct UDP message to {host}:{port}: {e}")
+
     def register_callback(self, callback: Callable[[BaseMessage], Coroutine[Any, Any, None]]) -> None:
         self.callbacks.append(callback)
 

@@ -149,6 +149,8 @@ class PerceptionConfig(BaseModel):
     max_telemetry_age_s: float = 2.0
     max_frame_age_s: float = 2.0
     max_sync_skew_s: float = 1.0
+    gfs_host: str = "255.255.255.255"
+    gfs_port: int = 41458
     camera: CameraConfig = CameraConfig()
 
 class AppConfig(BaseModel):

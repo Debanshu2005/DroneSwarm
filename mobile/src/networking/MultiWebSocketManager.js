@@ -61,7 +61,7 @@ export class MultiWebSocketManager {
 
         // Pipe all messages from individual managers up to the global listeners
         wsManager.subscribe('*', (msg) => {
-            this._dispatch(msg);
+            this._dispatch(msg, url);
         });
 
         this.connections[url] = wsManager;
@@ -134,16 +134,16 @@ export class MultiWebSocketManager {
         }
     }
 
-    _dispatch(message) {
+    _dispatch(message, sourceUrl = null) {
         const type = message.msg_type || message.type;
         if (this.listeners[type]) {
             this.listeners[type].forEach(cb => {
-                try { cb(message); } catch (e) { console.error("Error in listener:", e); }
+                try { cb(message, sourceUrl); } catch (e) { console.error("Error in listener:", e); }
             });
         }
         if (this.listeners['*']) {
             this.listeners['*'].forEach(cb => {
-                try { cb(message); } catch (e) { console.error("Error in listener:", e); }
+                try { cb(message, sourceUrl); } catch (e) { console.error("Error in listener:", e); }
             });
         }
     }

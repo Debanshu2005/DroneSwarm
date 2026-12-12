@@ -4,8 +4,10 @@ pyyaml>=6.0
 msgpack-rpc-python>=0.4.1
 mavsdk>=2.5.0,<4
 psutil>=5.9.0
+websockets>=11.0
 
 # Edge / Embedded ONNX runtime perception (without torch / ultralytics)
 numpy>=1.24.0
+scipy>=1.11.0
 opencv-python-headless>=4.8.0
 onnxruntime>=1.15.0

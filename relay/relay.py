@@ -407,11 +407,18 @@ class UdpWebsocketRelay:
         tombstones = {}
         watermark_event_id = 0
         snapshot_revision = 0
+        gfs_instance_id = None
         if self.gfs_db_path and Path(self.gfs_db_path).exists():
             try:
                 con = sqlite3.connect(self.gfs_db_path, timeout=5.0)
                 con.row_factory = sqlite3.Row
                 cur = con.cursor()
+                try:
+                    meta_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'gfs_instance_id'").fetchone()
+                    if meta_row:
+                        gfs_instance_id = str(meta_row["value"])
+                except Exception:
+                    pass
                 cur.execute("""
                     SELECT global_id, label, status, lat, lon, alt, confidence,
                            observation_count, source_count, version, first_seen_ms, last_seen_ms,
@@ -477,6 +484,7 @@ class UdpWebsocketRelay:
             "type": "gfs_snapshot_response",
             "msg_type": "gfs_snapshot_response",
             "request_id": request_id,
+            "gfs_instance_id": gfs_instance_id,
             "snapshot_revision": snapshot_revision,
             "watermark_event_id": watermark_event_id,
             "timestamp_ms": now_ms,
@@ -510,6 +518,21 @@ class UdpWebsocketRelay:
             except Exception as e:
                 logger.error(f"Error clearing GFS database: {e}")
 
+        # Broadcast clear to every Pi's GFS on UDP 41458
+        if self.transport:
+            clear_pkt = self._sign_message_dict({
+                "msg_type": "gfs_clear",
+                "sender_id": "relay",
+                "timestamp": time.time(),
+            })
+            encoded = json.dumps(clear_pkt).encode("utf-8")
+            for target_host in dict.fromkeys([self.udp_broadcast_addr, "127.0.0.1"]):
+                if target_host:
+                    try:
+                        self.transport.sendto(encoded, (target_host, 41458))
+                    except Exception as e:
+                        logger.warning(f"Failed sending gfs_clear to {target_host}:41458: {e}")
+
         # Broadcast empty snapshot response to all connected clients
         now_ms = int(time.time() * 1000)
         clear_snapshot = {
@@ -521,7 +544,8 @@ class UdpWebsocketRelay:
             "objects": [],
             "tombstones": {}
         }
-        await self.broadcast_to_websockets(clear_snapshot)
+        if hasattr(self, "broadcast_to_websockets"):
+            await self.broadcast_to_websockets(clear_snapshot)
 
     async def _relay_ack_recovery_loop(self):
         """Periodically recovers and re-forwards unconfirmed ACKs to GFS."""

@@ -101,7 +101,7 @@ def test_stationary_hovering_does_not_promote(parallax_env):
         assert row is not None
         assert row["lifecycle_state"] == LifecycleState.PROVISIONAL.value, "Stationary hovering must NEVER promote candidate"
         assert row["confirmation_method"] is None
-        assert row["provisional_reason"] == "SINGLE_DRONE_LOW_CONFIDENCE"
+        assert row["provisional_reason"] == "SINGLE_DRONE"
         assert row["observation_count"] == 5
 
 

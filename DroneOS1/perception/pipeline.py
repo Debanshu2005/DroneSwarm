@@ -1084,6 +1084,14 @@ class PerceptionPipeline:
             except Exception as e:
                 logger.warning("Failed to broadcast detection message: %s", e)
 
+            gfs_host = getattr(self.config, "gfs_host", None)
+            gfs_port = getattr(self.config, "gfs_port", None)
+            if gfs_host and gfs_port and hasattr(self.network, "send_to_address"):
+                try:
+                    await self.network.send_to_address(str(gfs_host), int(gfs_port), msg)
+                except Exception as e:
+                    logger.warning("Failed to send detection message to GFS (%s:%s): %s", gfs_host, gfs_port, e)
+
     def _evaluate_peer_exclusion(
         self,
         glat: float,

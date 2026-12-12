@@ -688,6 +688,8 @@ def test_f21_historical_unmatched_tracklet_never_forms_new_global(tmp_gfs_db):
     with get_db(tmp_gfs_db.db_path) as con:
         ingest_raw_packet(con, pkt, tmp_gfs_db, now_ms=now_ms)
 
+    service.config.ref_origin_lat = base_lat
+    service.config.ref_origin_lon = base_lon
     res = service.process_fusion_batch(now_ms=now_ms)
     # Stage B must NOT create a new global for this historical tracklet!
     assert res["new_globals"] == 0, "Historical tracklet must NOT spawn a new global object!"

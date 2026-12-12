@@ -103,7 +103,7 @@ def test_single_drone_conf_062_becomes_provisional(test_env):
         assert row["lifecycle_state"] == LifecycleState.PROVISIONAL.value
         assert row["status"] == "ACTIVE"
         assert row["confidence"] == 0.62
-        assert row["provisional_reason"] == "SINGLE_DRONE_LOW_CONFIDENCE"
+        assert row["provisional_reason"] == "SINGLE_DRONE"
 
 
 def test_single_drone_conf_069_becomes_provisional(test_env):
@@ -126,7 +126,7 @@ def test_single_drone_conf_069_becomes_provisional(test_env):
 
 
 def test_single_drone_conf_070_becomes_confirmed(test_env):
-    """Test 3: One drone, confidence 0.70 -> existing CONFIRMED behavior."""
+    """Test 3: One drone, confidence 0.70 -> remains PROVISIONAL (requires 2 drones to confirm)."""
     cfg, service, db_file = test_env
     pkt = create_sample_packet("drone2", "trk-03", cfg.ref_origin_lat, cfg.ref_origin_lon, 0.70, now_ms=1000)
     with get_db(db_file) as con:
@@ -134,14 +134,14 @@ def test_single_drone_conf_070_becomes_confirmed(test_env):
 
     res = service.process_fusion_batch(now_ms=1000)
     assert res["status"] == "SUCCESS"
-    assert res["confirmed_created"] == 1
+    assert res["provisional_created"] == 1
 
     with get_db(db_file) as con:
         cur = con.cursor()
-        cur.execute("SELECT lifecycle_state, status, confirmation_method FROM global_objects")
+        cur.execute("SELECT lifecycle_state, status, provisional_reason FROM global_objects")
         row = cur.fetchone()
-        assert row["lifecycle_state"] == LifecycleState.CONFIRMED.value
-        assert row["confirmation_method"] == "single_drone_high_confidence"
+        assert row["lifecycle_state"] == LifecycleState.PROVISIONAL.value
+        assert row["provisional_reason"] == "SINGLE_DRONE"
 
 
 def test_two_independent_compatible_drones_confirmed(test_env):
@@ -341,7 +341,21 @@ def test_provisional_expiry_ttl_enforcement(test_env):
         assert row["status"] == "ACTIVE"
         assert row["lifecycle_state"] == LifecycleState.PROVISIONAL.value
 
-    # Batch at t=7000ms (past TTL 6000ms) -> must EXPIRE to RETIRED
+    # Single-drone provisional objects do NOT expire automatically by TTL
+    res = service.process_fusion_batch(now_ms=7000)
+    assert res["provisional_expired"] == 0
+
+    with get_db(db_file) as con:
+        cur = con.cursor()
+        cur.execute("SELECT status, lifecycle_state, expires_at_ms FROM global_objects")
+        row = cur.fetchone()
+        assert row["status"] == "ACTIVE"
+        assert row["lifecycle_state"] == LifecycleState.PROVISIONAL.value
+        assert row["expires_at_ms"] is None
+
+    # Explicit expiry (if expires_at_ms is set) still retires cleanly and emits outbox event
+    with get_db(db_file) as con:
+        con.execute("UPDATE global_objects SET expires_at_ms = 6000")
     res = service.process_fusion_batch(now_ms=7000)
     assert res["provisional_expired"] == 1
 
@@ -416,7 +430,9 @@ def test_version_aware_retirement_and_reactivation(test_env):
         ingest_raw_packet(con, pkt1, cfg, now_ms=1000)
     service.process_fusion_batch(now_ms=1000)
 
-    # Fast forward to expire provisional object
+    # Explicitly set expires_at_ms to test retirement -> reactivation flow
+    with get_db(db_file) as con:
+        con.execute("UPDATE global_objects SET expires_at_ms = 6000")
     service.process_fusion_batch(now_ms=7000)
     with get_db(db_file) as con:
         cur = con.cursor()
@@ -489,7 +505,7 @@ async def test_relay_snapshot_includes_provisional_and_confirmed(test_env, tmp_p
 
     assert confirmed_obj["source_count"] == 2
     assert provisional_obj["source_count"] == 1
-    assert provisional_obj["provisional_reason"] == "SINGLE_DRONE_LOW_CONFIDENCE"
+    assert provisional_obj["provisional_reason"] == "SINGLE_DRONE"
     assert provisional_obj["confidence"] == 0.61
 
 

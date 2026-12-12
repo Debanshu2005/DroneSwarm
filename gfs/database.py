@@ -14,6 +14,11 @@ PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 
+CREATE TABLE IF NOT EXISTS gfs_metadata (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 -- 1. Drone Sessions Ledger
 CREATE TABLE IF NOT EXISTS drone_sessions (
     drone_id TEXT PRIMARY KEY,

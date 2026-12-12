@@ -163,6 +163,16 @@ export const DroneProvider = ({ children }) => {
   }, [garbage]);
 
   const dismissedGarbageIdsRef = useRef(dismissedGarbageIds);
+  const dismissedPositionsRef = useRef((() => {
+    try {
+      const raw = safeStorageGet("PhoneOS_DismissedGarbagePositions", null);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  })());
+  const primaryGfsRelayUrlRef = useRef(null);
   const tombstonesRef = useRef((() => {
     return loadPersistedTombstones(typeof window !== 'undefined' ? window.localStorage : null);
   })());
@@ -190,6 +200,12 @@ export const DroneProvider = ({ children }) => {
       return next;
     });
     setGarbage(prev => {
+      const target = prev[id];
+      if (target && Number.isFinite(Number(target.lat)) && Number.isFinite(Number(target.lon))) {
+        const nextPos = [...dismissedPositionsRef.current, { id, lat: Number(target.lat), lon: Number(target.lon) }];
+        dismissedPositionsRef.current = nextPos;
+        safeStorageSet("PhoneOS_DismissedGarbagePositions", JSON.stringify(nextPos));
+      }
       const next = { ...prev };
       delete next[id];
       return next;
@@ -200,6 +216,8 @@ export const DroneProvider = ({ children }) => {
   const clearGarbage = () => {
     safeStorageSet("PhoneOS_GarbageCleared", "true");
     setGarbage({});
+    dismissedPositionsRef.current = [];
+    safeStorageSet("PhoneOS_DismissedGarbagePositions", JSON.stringify([]));
     tombstonesRef.current = {};
     savePersistedGarbage(typeof window !== 'undefined' ? window.localStorage : null, {});
     savePersistedTombstones(typeof window !== 'undefined' ? window.localStorage : null, {});
@@ -620,9 +638,18 @@ export const DroneProvider = ({ children }) => {
       });
     });
 
-    manager.subscribe(MessageType.DETECTION, (msg) => {
+    manager.subscribe(MessageType.DETECTION, (msg, sourceUrl = null) => {
       if (!msg || !Array.isArray(msg.detections)) return;
       const droneId = msg.sender_id || "unknown";
+      const isGfsMsg = droneId.toLowerCase() === "gfs" || Boolean(msg.gfs_instance_id) || msg.detections.some(d => String(d?.id || d?.global_id || "").startsWith("G-"));
+      if (isGfsMsg && sourceUrl) {
+        if (!primaryGfsRelayUrlRef.current || !manager.connectionStates?.[primaryGfsRelayUrlRef.current] || manager.connectionStates[primaryGfsRelayUrlRef.current]?.state === "DISCONNECTED") {
+          primaryGfsRelayUrlRef.current = sourceUrl;
+        }
+        if (primaryGfsRelayUrlRef.current !== sourceUrl) {
+          return;
+        }
+      }
       const isSynthetic = Boolean(msg.synthetic);
       const now = Date.now();
 
@@ -652,7 +679,8 @@ export const DroneProvider = ({ children }) => {
           now,
           dismissedGarbageIdsRef.current,
           isSynthetic,
-          tombstonesRef.current
+          tombstonesRef.current,
+          dismissedPositionsRef.current
         );
         savePersistedGarbage(typeof window !== 'undefined' ? window.localStorage : null, nextGarbage);
         savePersistedTombstones(typeof window !== 'undefined' ? window.localStorage : null, tombstonesRef.current);
@@ -661,8 +689,16 @@ export const DroneProvider = ({ children }) => {
       });
     });
 
-    manager.subscribe("gfs_snapshot_response", (msg) => {
+    manager.subscribe("gfs_snapshot_response", (msg, sourceUrl = null) => {
       if (!msg) return;
+      if (sourceUrl) {
+        if (!primaryGfsRelayUrlRef.current || !manager.connectionStates?.[primaryGfsRelayUrlRef.current] || manager.connectionStates[primaryGfsRelayUrlRef.current]?.state === "DISCONNECTED") {
+          primaryGfsRelayUrlRef.current = sourceUrl;
+        }
+        if (primaryGfsRelayUrlRef.current !== sourceUrl) {
+          return;
+        }
+      }
       if (currentSnapshotRequestIdRef.current && msg.request_id && msg.request_id !== currentSnapshotRequestIdRef.current) {
         console.debug("Ignoring mismatched snapshot response", msg.request_id, "expected", currentSnapshotRequestIdRef.current);
         return;
@@ -686,7 +722,9 @@ export const DroneProvider = ({ children }) => {
           tombstonesRef.current,
           msg.tombstones || {},
           watermarkId,
-          dismissedGarbageIdsRef.current
+          dismissedGarbageIdsRef.current,
+          dismissedPositionsRef.current,
+          msg.gfs_instance_id || null
         );
 
         // Process buffered events arriving while snapshot was in flight
@@ -706,7 +744,8 @@ export const DroneProvider = ({ children }) => {
             item.now,
             dismissedGarbageIdsRef.current,
             item.isSynthetic,
-            tombstonesRef.current
+            tombstonesRef.current,
+            dismissedPositionsRef.current
           );
         }
 

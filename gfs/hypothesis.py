@@ -294,23 +294,22 @@ def form_new_global_objects(
             max_conf = max(t.confidence for t in clean_members)
 
             # Hypothesis acceptance rule:
-            # Multi-drone confirmation (>= 2 drones) OR single-drone high confidence (>= 0.70) -> CONFIRMED
-            # Single-drone valid candidate (0.55 <= conf < 0.70) -> PROVISIONAL
-            is_confirmed = (len(distinct_drones) >= 2 or max_conf >= 0.70)
+            # Multi-drone confirmation (>= 2 distinct drones) -> CONFIRMED
+            # Single-drone valid candidate (>= 0.55) -> PROVISIONAL (persistent, no TTL expiry)
+            is_confirmed = len(distinct_drones) >= 2
             is_provisional = False
             provisional_reason = None
 
             if is_confirmed:
                 lifecycle_state = LifecycleState.CONFIRMED.value
-                confirmation_method = "multi_drone_hypothesis" if len(distinct_drones) >= 2 else "single_drone_high_confidence"
+                confirmation_method = "multi_drone_hypothesis"
                 expires_at_ms = None
             elif max_conf >= 0.55:
                 is_provisional = True
                 lifecycle_state = LifecycleState.PROVISIONAL.value
                 confirmation_method = None
-                provisional_reason = "SINGLE_DRONE_LOW_CONFIDENCE"
-                ttl_ms = getattr(config, "provisional_object_ttl_ms", 60000)
-                expires_at_ms = max(t.last_seen_ms for t in clean_members) + ttl_ms
+                provisional_reason = "SINGLE_DRONE"
+                expires_at_ms = None
             else:
                 for t in clean_members:
                     low_confidence_deferred.append(t)

@@ -118,7 +118,7 @@ def test_gfs_stage_b_hypothesis_acceptance_rule():
     )
     assert len(new_globals) == 1, "Single drone with 0.55 <= conf < 0.70 must form a provisional global object"
     assert new_globals[0].lifecycle_state == "PROVISIONAL"
-    assert new_globals[0].provisional_reason == "SINGLE_DRONE_LOW_CONFIDENCE"
+    assert new_globals[0].provisional_reason == "SINGLE_DRONE"
     assert len(low_conf) == 0
 
     # Case A2: Single drone, conf = 0.50 (< 0.55) -> Must DEFER as LOW_CONFIDENCE

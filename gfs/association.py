@@ -537,7 +537,6 @@ def update_global_object_with_tracklet(
     current_state = getattr(glob, "lifecycle_state", LifecycleState.CONFIRMED.value)
     if current_state == LifecycleState.PROVISIONAL.value:
         distinct_drones = set(glob.source_estimates.keys())
-        max_conf = max(e.confidence for e in estimates)
 
         # Rule A: Multi-drone confirmation (>= 2 distinct drones)
         if len(distinct_drones) >= 2:
@@ -545,13 +544,7 @@ def update_global_object_with_tracklet(
             glob.confirmation_method = "multi_drone_association"
             glob.provisional_reason = None
             glob.expires_at_ms = None
-        # Rule B: Single-drone high confidence (>= 0.70)
-        elif max_conf >= 0.70:
-            glob.lifecycle_state = LifecycleState.CONFIRMED.value
-            glob.confirmation_method = "single_drone_high_confidence"
-            glob.provisional_reason = None
-            glob.expires_at_ms = None
-        # Rule C: Gated experimental temporal parallax confirmation
+        # Rule B: Gated experimental temporal parallax confirmation
         elif config and getattr(config, "enable_temporal_parallax_confirmation", False):
             # Same drone tracked for >= min_duration with >= min_baseline translation
             min_dur_ms = int(getattr(config, "temporal_parallax_min_duration_s", 5.0) * 1000)
@@ -572,12 +565,12 @@ def update_global_object_with_tracklet(
                 glob.provisional_reason = None
                 glob.expires_at_ms = None
             else:
-                ttl_ms = getattr(config, "provisional_object_ttl_ms", 60000)
-                glob.expires_at_ms = max(glob.last_seen_ms, tracklet.last_seen_ms) + ttl_ms
+                glob.provisional_reason = "SINGLE_DRONE"
+                glob.expires_at_ms = None
         else:
-            # Remains provisional; refresh TTL
-            ttl_ms = getattr(config, "provisional_object_ttl_ms", 60000) if config else 60000
-            glob.expires_at_ms = max(glob.last_seen_ms, tracklet.last_seen_ms) + ttl_ms
+            # Remains provisional (persistent until multi-drone confirmation, Dismiss, or Clear)
+            glob.provisional_reason = "SINGLE_DRONE"
+            glob.expires_at_ms = None
     elif current_state == LifecycleState.CONFIRMED.value:
         distinct_drones = set(glob.source_estimates.keys())
         if len(distinct_drones) >= 2 and glob.confirmation_method != "multi_drone_association":

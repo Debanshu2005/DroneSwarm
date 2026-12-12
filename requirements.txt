@@ -11,6 +11,7 @@ websockets>=11.0
 # AGPL-3.0 License Note: Ultralytics YOLO is licensed under AGPL-3.0. Note obligations if redistributing.
 ultralytics>=8.0.0
 numpy>=1.24.0
+scipy>=1.11.0
 opencv-python-headless>=4.8.0
 onnxruntime>=1.15.0  # Edge / ONNX runtime inference acceleration
 

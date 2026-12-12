@@ -17,12 +17,16 @@ class GFSConfig(BaseModel):
     # Network Ports
     inbox_udp_port: int = Field(default=41458, description="UDP port for incoming drone observations")
     outbox_udp_port: int = Field(default=41455, description="UDP port for broadcasting fused global tracks to GCS")
+    outbox_targets: list[str] = Field(
+        default_factory=lambda: ["127.0.0.1:14551"],
+        description="List of host:port targets for GFS outbox detection events",
+    )
     ack_udp_port: int = Field(default=41459, description="UDP port for receiving GCS application ACKs")
     
     # Fusion Execution
     batch_interval_ms: int = Field(default=100, ge=10, le=5000, description="OCC batch processing interval in ms")
-    ref_origin_lat: float = Field(default=22.3149, ge=-90.0, le=90.0, description="Topocentric ENU origin latitude")
-    ref_origin_lon: float = Field(default=87.3105, ge=-180.0, le=180.0, description="Topocentric ENU origin longitude")
+    ref_origin_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0, description="Topocentric ENU origin latitude")
+    ref_origin_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0, description="Topocentric ENU origin longitude")
     ref_origin_alt: float = Field(default=0.0, description="Topocentric ENU origin altitude")
 
     # Spatial and Covariance Association
@@ -79,7 +83,10 @@ class GFSConfig(BaseModel):
             "GFS_LOCK_PATH": "lock_path",
             "GFS_INBOX_UDP_PORT": ("inbox_udp_port", int),
             "GFS_OUTBOX_UDP_PORT": ("outbox_udp_port", int),
+            "GFS_OUTBOX_TARGETS": ("outbox_targets", lambda v: [x.strip() for x in str(v).split(",") if x.strip()]),
             "GFS_ACK_UDP_PORT": ("ack_udp_port", int),
+            "GFS_REF_ORIGIN_LAT": ("ref_origin_lat", float),
+            "GFS_REF_ORIGIN_LON": ("ref_origin_lon", float),
             "GFS_BATCH_INTERVAL_MS": ("batch_interval_ms", int),
             "GFS_HMAC_SECRET": "hmac_secret_key",
             "GFS_R_MAX_M": ("spatial_physical_r_max_m", float),

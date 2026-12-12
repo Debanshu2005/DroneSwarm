@@ -10,6 +10,7 @@ flowchart TD
         subgraph CompanionNode["Companion Computer (Raspberry Pi 4 / 5)"]
             OS["DroneOS Companion Core"]
             Relay["Relay Server (relay.py)"]
+            GFS["Global Fusion Service (gfs.service)"]
             MAVSDK["MAVSDK Server"]
         end
 

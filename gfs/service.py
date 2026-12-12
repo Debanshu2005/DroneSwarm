@@ -5,9 +5,14 @@ and Outbox Event Delivery.
 """
 
 from __future__ import annotations
+import hashlib
+import hmac
 import math
 import json
+import os
+import socket
 import time
+import uuid
 import logging
 from typing import List, Dict, Tuple, Optional, Any, Set
 
@@ -51,6 +56,65 @@ class GFSService:
         self.config = config or GFSConfig.load()
         self.lock = CrossPlatformProcessLock(self.config.lock_path)
         init_db(self.config.db_path)
+        self._inbox_sock: Optional[socket.socket] = None
+        self._ack_sock: Optional[socket.socket] = None
+        self.gfs_instance_id = self._init_or_load_metadata()
+
+    def _init_or_load_metadata(self) -> str:
+        with get_db(self.config.db_path) as con:
+            cur = con.cursor()
+            row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'gfs_instance_id'").fetchone()
+            if row and row["value"]:
+                instance_id = str(row["value"])
+            else:
+                instance_id = f"gfs-{uuid.uuid4().hex[:12]}"
+                cur.execute(
+                    "INSERT OR REPLACE INTO gfs_metadata (key, value) VALUES ('gfs_instance_id', ?)",
+                    (instance_id,),
+                )
+            if self.config.ref_origin_lat is None or self.config.ref_origin_lon is None:
+                lat_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'ref_origin_lat'").fetchone()
+                lon_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'ref_origin_lon'").fetchone()
+                if lat_row and lon_row:
+                    self.config.ref_origin_lat = float(lat_row["value"])
+                    self.config.ref_origin_lon = float(lon_row["value"])
+            return instance_id
+
+    @staticmethod
+    def _signature_payload(msg_dict: Dict[str, Any]) -> bytes:
+        payload = dict(msg_dict)
+        payload.pop("hmac_sig", None)
+        return json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    def _verify_incoming_packet(self, msg_dict: Dict[str, Any], addr: Any) -> bool:
+        secret = os.getenv("DRONE_NET_SECRET")
+        if not secret:
+            return True
+        received_sig = msg_dict.get("hmac_sig")
+        if not received_sig:
+            logger.warning("GFS inbox packet dropped: Missing HMAC signature from %s", addr)
+            return False
+        expected_sig = hmac.new(
+            secret.encode("utf-8"),
+            self._signature_payload(msg_dict),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(str(received_sig), expected_sig):
+            logger.warning("GFS inbox packet dropped: Invalid HMAC signature from %s", addr)
+            return False
+        return True
+
+    def _sign_outgoing_packet(self, msg_dict: Dict[str, Any]) -> Dict[str, Any]:
+        secret = os.getenv("DRONE_NET_SECRET")
+        if not secret:
+            return msg_dict
+        signed = dict(msg_dict)
+        signed["hmac_sig"] = hmac.new(
+            secret.encode("utf-8"),
+            self._signature_payload(signed),
+            hashlib.sha256,
+        ).hexdigest()
+        return signed
 
     def process_fusion_batch(self, now_ms: Optional[int] = None) -> Dict[str, Any]:
         """
@@ -100,7 +164,6 @@ class GFSService:
                        WHERE global_id = ?""",
                     (eg_ver, eg_id)
                 )
-                import uuid
                 ret_evt_id = f"evt-{uuid.uuid4().hex}"
                 ret_payload = {
                     "event_id": ret_evt_id,
@@ -191,6 +254,30 @@ class GFSService:
                         alt=obs.alt,
                         confidence=obs.confidence
                     )
+
+            # Ensure reference origin is set (from first valid observation if unset) and persisted
+            if self.config.ref_origin_lat is None or self.config.ref_origin_lon is None:
+                for obs in claimed_observations:
+                    if obs.lat is not None and obs.lon is not None and (obs.lat != 0.0 or obs.lon != 0.0):
+                        self.config.ref_origin_lat = float(obs.lat)
+                        self.config.ref_origin_lon = float(obs.lon)
+                        cur.execute(
+                            "INSERT OR REPLACE INTO gfs_metadata (key, value) VALUES ('ref_origin_lat', ?)",
+                            (str(self.config.ref_origin_lat),),
+                        )
+                        cur.execute(
+                            "INSERT OR REPLACE INTO gfs_metadata (key, value) VALUES ('ref_origin_lon', ?)",
+                            (str(self.config.ref_origin_lon),),
+                        )
+                        logger.info(
+                            "GFS reference origin initialized from first observation: (%.6f, %.6f)",
+                            self.config.ref_origin_lat,
+                            self.config.ref_origin_lon,
+                        )
+                        break
+                if self.config.ref_origin_lat is None or self.config.ref_origin_lon is None:
+                    self.config.ref_origin_lat = 0.0
+                    self.config.ref_origin_lon = 0.0
 
             # Project coordinates into topocentric ENU in metres
             for obs in claimed_observations:
@@ -593,6 +680,174 @@ class GFSService:
             logger.info("GFS Batch Completed: %s", json.dumps(batch_metrics))
             return batch_metrics
 
+    def _ensure_sockets(self) -> None:
+        if self._inbox_sock is None:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.setblocking(False)
+            try:
+                sock.bind(("0.0.0.0", self.config.inbox_udp_port))
+                self._inbox_sock = sock
+                logger.info(f"GFS Inbox listening on UDP port {self.config.inbox_udp_port}")
+            except OSError as e:
+                logger.warning(f"Could not bind GFS inbox UDP port {self.config.inbox_udp_port}: {e}")
+                sock.close()
+        if self._ack_sock is None:
+            asock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            asock.setblocking(False)
+            try:
+                asock.bind(("0.0.0.0", self.config.ack_udp_port))
+                self._ack_sock = asock
+                logger.info(f"GFS ACK receiver listening on UDP port {self.config.ack_udp_port}")
+            except OSError as e:
+                logger.warning(f"Could not bind GFS ACK UDP port {self.config.ack_udp_port}: {e}")
+                asock.close()
+
+    def close_sockets(self) -> None:
+        for attr in ("_inbox_sock", "_ack_sock"):
+            s = getattr(self, attr, None)
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _clear_state(self) -> None:
+        with get_db(self.config.db_path) as con:
+            cur = con.cursor()
+            cur.execute("DELETE FROM global_track_identity_history")
+            cur.execute("DELETE FROM deferred_observations")
+            cur.execute("DELETE FROM inbox_packet_items")
+            cur.execute("DELETE FROM inbox_packets")
+            cur.execute("DELETE FROM observation_registry")
+            cur.execute("DELETE FROM gfs_outbox_events")
+            cur.execute("DELETE FROM global_objects")
+        logger.info("GFS state cleared (inbox, deferred, globals, outbox)")
+
+    def _parse_outbox_targets(self) -> List[Tuple[str, int]]:
+        targets: List[Tuple[str, int]] = []
+        for entry in (self.config.outbox_targets or []):
+            if ":" in entry:
+                h, p = entry.rsplit(":", 1)
+                targets.append((h.strip(), int(p.strip())))
+        if not targets and self.config.outbox_udp_port:
+            targets.append(("127.0.0.1", int(self.config.outbox_udp_port)))
+        return targets
+
+    def poll_once(self, now_ms: Optional[int] = None) -> Dict[str, Any]:
+        """Single non-blocking poll cycle: drain inbox/ACKs, run fusion batch, send outbox."""
+        if now_ms is None:
+            now_ms = int(time.time() * 1000)
+        self._ensure_sockets()
+
+        if self._inbox_sock is not None:
+            while True:
+                try:
+                    data, addr = self._inbox_sock.recvfrom(65535)
+                except (BlockingIOError, OSError):
+                    break
+                try:
+                    pkt_dict = json.loads(data.decode("utf-8"))
+                except Exception as e:
+                    logger.warning("GFS inbox malformed JSON from %s: %s", addr, e)
+                    continue
+                if not self._verify_incoming_packet(pkt_dict, addr):
+                    continue
+                if pkt_dict.get("msg_type") == "gfs_clear":
+                    self._clear_state()
+                    continue
+                try:
+                    with get_db(self.config.db_path) as con:
+                        pid, valid_n, rej_n = ingest_raw_packet(con, pkt_dict, self.config, now_ms=now_ms)
+                        if rej_n > 0:
+                            logger.warning(
+                                "GFS packet %s from %s (%s) had %d rejected/duplicate items (valid=%d)",
+                                pid,
+                                pkt_dict.get("sender_id") or pkt_dict.get("drone_id"),
+                                addr,
+                                rej_n,
+                                valid_n,
+                            )
+                except Exception as e:
+                    logger.warning(
+                        "GFS packet rejected from %s (%s): %s",
+                        pkt_dict.get("sender_id") or pkt_dict.get("drone_id"),
+                        addr,
+                        e,
+                    )
+
+        if self._ack_sock is not None:
+            while True:
+                try:
+                    data, addr = self._ack_sock.recvfrom(65535)
+                    ack_dict = json.loads(data.decode("utf-8"))
+                    with get_db(self.config.db_path) as con:
+                        conf_msg = process_gcs_ack(con, ack_dict, self.config, now_ms=now_ms)
+                        if conf_msg and self._ack_sock:
+                            self._ack_sock.sendto(json.dumps(conf_msg).encode("utf-8"), addr)
+                except (BlockingIOError, OSError):
+                    break
+                except Exception as e:
+                    logger.warning("Error processing GFS ACK packet: %s", e)
+
+        res: Dict[str, Any] = {"status": "ERROR"}
+        try:
+            res = self.process_fusion_batch(now_ms=now_ms)
+            if res.get("fused", 0) > 0 or res.get("new_globals", 0) > 0 or res.get("updated_globals", 0) > 0:
+                logger.info(f"GFS Batch: fused={res['fused']}, new={res['new_globals']}, updated={res['updated_globals']}")
+        except Exception as b_err:
+            logger.error(f"Error in GFS OCC batch: {b_err}")
+
+        targets = self._parse_outbox_targets()
+        if targets:
+            try:
+                with get_db(self.config.db_path) as con:
+                    lease_token, events = lease_outbox_events(con, "gfs-daemon", 10000, self.config, now_ms=now_ms)
+                    for evt in events:
+                        record_successful_transmission(con, evt.id, lease_token, self.config.outbox_ack_timeout_ms, now_ms=now_ms)
+                        payload = json.loads(evt.payload)
+                        msg = {
+                            "msg_type": "detection",
+                            "sender_id": "gfs",
+                            "gfs_instance_id": self.gfs_instance_id,
+                            "timestamp": time.time(),
+                            "event_id": payload.get("event_id"),
+                            "detections": [{
+                                "id": payload.get("global_id"),
+                                "global_id": payload.get("global_id"),
+                                "gfs_instance_id": self.gfs_instance_id,
+                                "label": payload.get("label", "rubbish"),
+                                "confidence": payload.get("confidence", 0.8),
+                                "lat": payload.get("lat"),
+                                "lon": payload.get("lon"),
+                                "alt": payload.get("alt"),
+                                "status": payload.get("status", "update"),
+                                "lifecycle_state": payload.get("lifecycle_state", "CONFIRMED"),
+                                "confirmation_method": payload.get("confirmation_method"),
+                                "provisional_reason": payload.get("provisional_reason"),
+                                "expires_at_ms": payload.get("expires_at_ms"),
+                                "hits": payload.get("observation_count", 1),
+                                "synthetic": False,
+                                "reportingDrone": "GFS",
+                                "version": payload.get("version", 1),
+                            }],
+                        }
+                        signed_msg = self._sign_outgoing_packet(msg)
+                        encoded = json.dumps(signed_msg).encode("utf-8")
+                        out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        try:
+                            out_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                            for tgt_host, tgt_port in targets:
+                                try:
+                                    out_sock.sendto(encoded, (tgt_host, tgt_port))
+                                except Exception as send_err:
+                                    logger.warning("Failed sending GFS outbox event %s to %s:%d: %s", evt.id, tgt_host, tgt_port, send_err)
+                        finally:
+                            out_sock.close()
+            except Exception as out_err:
+                logger.warning("Outbox broadcast cycle error: %s", out_err)
+        return res
+
     def run_daemon(self) -> None:
         """
         Runs the continuous OCC fusion daemon loop.
@@ -600,150 +855,44 @@ class GFSService:
         and leases outbox events.
         """
         import sys
-        import socket
         logger.info(f"Starting GFS Daemon with db={self.config.db_path}, lock={self.config.lock_path}")
         if not self.lock.acquire(blocking=False):
             logger.error(f"Failed to acquire exclusive GFS process lock on {self.config.lock_path}. Another GFS instance is running.")
             sys.exit(1)
 
-        inbox_sock = None
-        ack_sock = None
-
         try:
-            # Set up UDP inbox socket
-            inbox_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            inbox_sock.setblocking(False)
-            try:
-                inbox_sock.bind(("0.0.0.0", self.config.inbox_udp_port))
-                logger.info(f"GFS Inbox listening on UDP port {self.config.inbox_udp_port}")
-            except OSError as e:
-                logger.warning(f"Could not bind GFS inbox UDP port {self.config.inbox_udp_port}: {e}")
-                inbox_sock = None
-
-            # Set up UDP ACK socket
-            ack_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            ack_sock.setblocking(False)
-            try:
-                ack_sock.bind(("0.0.0.0", self.config.ack_udp_port))
-                logger.info(f"GFS ACK receiver listening on UDP port {self.config.ack_udp_port}")
-            except OSError as e:
-                logger.warning(f"Could not bind GFS ACK UDP port {self.config.ack_udp_port}: {e}")
-                ack_sock = None
-
+            self._ensure_sockets()
+            origin_str = (
+                f"({self.config.ref_origin_lat:.6f}, {self.config.ref_origin_lon:.6f})"
+                if self.config.ref_origin_lat is not None and self.config.ref_origin_lon is not None
+                else "auto (first valid observation)"
+            )
             print("=" * 60)
             print(" PhoneOS Swarm — Global Fusion Service (GFS) Daemon")
             print("=" * 60)
+            print(f"  Instance ID:     {self.gfs_instance_id}")
             print(f"  Database:        {self.config.db_path}")
             print(f"  Lockfile:        {self.config.lock_path}")
             print(f"  Inbox UDP Port:  {self.config.inbox_udp_port}")
-            print(f"  Outbox UDP Port: {self.config.outbox_udp_port}")
+            print(f"  Outbox Targets:  {self.config.outbox_targets}")
             print(f"  ACK UDP Port:    {self.config.ack_udp_port}")
             print(f"  Batch Interval:  {self.config.batch_interval_ms} ms")
-            print(f"  Origin Ref:      ({self.config.ref_origin_lat:.6f}, {self.config.ref_origin_lon:.6f})")
+            print(f"  Origin Ref:      {origin_str}")
             print("=" * 60)
             print("  GFS status: ACTIVE (running OCC fusion pipeline)")
             print("  Press Ctrl+C to terminate.")
             print("=" * 60)
 
             interval_s = self.config.batch_interval_ms / 1000.0
-
             while True:
-                now_ms = int(time.time() * 1000)
-
-                # 1. Drain inbox UDP socket
-                if inbox_sock:
-                    while True:
-                        try:
-                            data, addr = inbox_sock.recvfrom(65535)
-                            pkt_dict = json.loads(data.decode("utf-8"))
-                            with get_db(self.config.db_path) as con:
-                                ingest_raw_packet(con, pkt_dict, self.config, now_ms=now_ms)
-                        except (BlockingIOError, OSError):
-                            break
-                        except Exception as e:
-                            logger.warning(f"Error ingesting raw UDP packet: {e}")
-
-                # 2. Drain ACK UDP socket
-                if ack_sock:
-                    while True:
-                        try:
-                            data, addr = ack_sock.recvfrom(65535)
-                            ack_dict = json.loads(data.decode("utf-8"))
-                            with get_db(self.config.db_path) as con:
-                                conf_msg = process_gcs_ack(con, ack_dict, self.config, now_ms=now_ms)
-                                if conf_msg and ack_sock:
-                                    ack_sock.sendto(json.dumps(conf_msg).encode("utf-8"), addr)
-                        except (BlockingIOError, OSError):
-                            break
-                        except Exception as e:
-                            logger.warning(f"Error processing GFS ACK packet: {e}")
-
-                # 3. Execute OCC fusion batch
-                try:
-                    res = self.process_fusion_batch(now_ms=now_ms)
-                    if res.get("fused", 0) > 0 or res.get("new_globals", 0) > 0 or res.get("updated_globals", 0) > 0:
-                        logger.info(f"GFS Batch: fused={res['fused']}, new={res['new_globals']}, updated={res['updated_globals']}")
-                except Exception as b_err:
-                    logger.error(f"Error in GFS OCC batch: {b_err}")
-
-                # 4. Lease outbox events and broadcast
-                try:
-                    with get_db(self.config.db_path) as con:
-                        lease_token, events = lease_outbox_events(con, "gfs-daemon", 10000, self.config, now_ms=now_ms)
-                        for evt in events:
-                            record_successful_transmission(con, evt.id, lease_token, self.config.outbox_ack_timeout_ms, now_ms=now_ms)
-                            if self.config.outbox_udp_port:
-                                try:
-                                    out_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                                    out_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-                                    payload = json.loads(evt.payload)
-                                    msg = {
-                                        "msg_type": "detection",
-                                        "sender_id": "gfs",
-                                        "timestamp": time.time(),
-                                        "event_id": payload.get("event_id"),
-                                        "detections": [{
-                                            "id": payload.get("global_id"),
-                                            "global_id": payload.get("global_id"),
-                                            "label": payload.get("label", "rubbish"),
-                                            "confidence": payload.get("confidence", 0.8),
-                                            "lat": payload.get("lat"),
-                                            "lon": payload.get("lon"),
-                                            "alt": payload.get("alt"),
-                                            "status": payload.get("status", "update"),
-                                            "lifecycle_state": payload.get("lifecycle_state", "CONFIRMED"),
-                                            "confirmation_method": payload.get("confirmation_method"),
-                                            "provisional_reason": payload.get("provisional_reason"),
-                                            "expires_at_ms": payload.get("expires_at_ms"),
-                                            "hits": payload.get("observation_count", 1),
-                                            "synthetic": False,
-                                            "reportingDrone": "GFS",
-                                            "version": payload.get("version", 1),
-                                        }]
-                                    }
-                                    out_sock.sendto(json.dumps(msg).encode("utf-8"), ("127.0.0.1", self.config.outbox_udp_port))
-                                    out_sock.close()
-                                except Exception:
-                                    pass
-                except Exception as out_err:
-                    logger.debug(f"Outbox broadcast cycle: {out_err}")
-
+                self.poll_once()
                 time.sleep(interval_s)
 
         except KeyboardInterrupt:
             print("\n[GFS] Stopping daemon cleanly...")
         finally:
             self.lock.release()
-            if inbox_sock:
-                try:
-                    inbox_sock.close()
-                except Exception:
-                    pass
-            if ack_sock:
-                try:
-                    ack_sock.close()
-                except Exception:
-                    pass
+            self.close_sockets()
             print("[GFS] Daemon stopped.")
 
 

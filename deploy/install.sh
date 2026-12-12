@@ -102,27 +102,58 @@ WantedBy=multi-user.target
 EOF
 sudo chmod 644 "$RELAY_SERVICE"
 
+# Generate and install phoneos-gfs.service for local Global Fusion Service
+GFS_SERVICE="/etc/systemd/system/phoneos-gfs.service"
+echo "Generating $GFS_SERVICE..."
+cat <<EOF | sudo tee "$GFS_SERVICE" > /dev/null
+[Unit]
+Description=PhoneOS Global Fusion Service (GFS)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=$CURRENT_USER
+Group=$CURRENT_USER
+WorkingDirectory=$WORK_DIR
+Environment="PYTHONPATH=$WORK_DIR"
+CPUQuota=80%
+MemoryMax=512M
+Nice=5
+ExecStart=$VENV_PYTHON -m gfs.service
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo chmod 644 "$GFS_SERVICE"
+
 echo "Reloading systemd daemon..."
 sudo systemctl daemon-reload
 
 echo "Enabling services on boot..."
 sudo systemctl enable "phoneos-drone${DRONE_NUM}.service"
 sudo systemctl enable "phoneos-relay.service"
+sudo systemctl enable "phoneos-gfs.service"
 
 echo "Restarting services..."
 sudo systemctl restart "phoneos-drone${DRONE_NUM}.service"
 sudo systemctl restart "phoneos-relay.service"
+sudo systemctl restart "phoneos-gfs.service"
 
 echo "======================================"
 echo "Deployment successful for Drone $DRONE_NUM (RPi 5)."
-echo "PhoneOS + ML Perception + Relay will start automatically on boot."
+echo "PhoneOS + ML Perception + Relay + GFS will start automatically on boot."
 echo "======================================"
 echo "To check live status:"
-echo "  sudo systemctl status phoneos-drone${DRONE_NUM} phoneos-relay"
+echo "  sudo systemctl status phoneos-drone${DRONE_NUM} phoneos-relay phoneos-gfs"
 echo ""
 echo "To view live streaming logs:"
-echo "  sudo journalctl -u phoneos-drone${DRONE_NUM} -u phoneos-relay -f"
+echo "  sudo journalctl -u phoneos-drone${DRONE_NUM} -u phoneos-relay -u phoneos-gfs -f"
 echo ""
 echo "To stop the background services:"
-echo "  sudo systemctl stop phoneos-drone${DRONE_NUM} phoneos-relay"
+echo "  sudo systemctl stop phoneos-drone${DRONE_NUM} phoneos-relay phoneos-gfs"
 echo "======================================"
