@@ -610,6 +610,9 @@ class DroneOSApp:
                 self.mission_receiver.handle_duplicate(msg)
             elif msg.msg_type == MessageType.MISSION_CLEAR:
                 self.mission_receiver.handle_clear(msg)
+        elif msg.msg_type == MessageType.PERCEPTION_CLEAR:
+            if getattr(self, "perception_pipeline", None) is not None and hasattr(self.perception_pipeline, "clear_tracks"):
+                self.perception_pipeline.clear_tracks()
         elif msg.msg_type == MessageType.TEST_INJECT:
             target = getattr(msg, 'target_id', None)
             if target and target.lower() not in [self.node_id.lower(), "all"]:

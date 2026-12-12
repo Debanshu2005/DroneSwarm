@@ -12,7 +12,7 @@ from DroneOS3.shared.protocol.messages import (
     ParamRequestMessage, ParamResponseMessage, DiagnosticsMessage,
     DroneJoinMessage, DroneLeaveMessage, SwarmStateMessage,
     PeerStateMessage, DroneIdentityMessage, SwarmHeartbeatMessage,
-    TaskBidMessage, TerminalCommandMessage, DetectionMessage
+    TaskBidMessage, TerminalCommandMessage, DetectionMessage, PerceptionClearMessage
 )
 from DroneOS3.shared.communication.interfaces import IMessageSerializer
 
@@ -52,7 +52,8 @@ class JsonSerializer(IMessageSerializer):
             MessageType.SWARM_HEARTBEAT: SwarmHeartbeatMessage,
             MessageType.TASK_BID: TaskBidMessage,
             MessageType.TERMINAL_COMMAND: TerminalCommandMessage,
-            MessageType.DETECTION: DetectionMessage
+            MessageType.DETECTION: DetectionMessage,
+            MessageType.PERCEPTION_CLEAR: PerceptionClearMessage
         }
 
     def serialize(self, message: BaseMessage) -> bytes:

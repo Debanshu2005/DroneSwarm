@@ -715,6 +715,25 @@ class GFSService:
     def _clear_state(self) -> None:
         with get_db(self.config.db_path) as con:
             cur = con.cursor()
+            stored_rev = 0
+            try:
+                rev_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'snapshot_revision'").fetchone()
+                if rev_row:
+                    stored_rev = int(rev_row["value"])
+            except Exception:
+                pass
+            max_obj_ver = 0
+            try:
+                ver_row = cur.execute("SELECT COALESCE(MAX(version), 0) AS max_v FROM global_objects").fetchone()
+                if ver_row:
+                    max_obj_ver = int(ver_row["max_v"] or 0)
+            except Exception:
+                pass
+            next_rev = max(stored_rev, max_obj_ver) + 1
+            cur.execute(
+                "INSERT OR REPLACE INTO gfs_metadata (key, value) VALUES ('snapshot_revision', ?)",
+                (str(next_rev),),
+            )
             cur.execute("DELETE FROM global_track_identity_history")
             cur.execute("DELETE FROM deferred_observations")
             cur.execute("DELETE FROM inbox_packet_items")
@@ -722,7 +741,7 @@ class GFSService:
             cur.execute("DELETE FROM observation_registry")
             cur.execute("DELETE FROM gfs_outbox_events")
             cur.execute("DELETE FROM global_objects")
-        logger.info("GFS state cleared (inbox, deferred, globals, outbox)")
+        logger.info("GFS state cleared (inbox, deferred, globals, outbox, snapshot_revision=%d)", next_rev)
 
     def _parse_outbox_targets(self) -> List[Tuple[str, int]]:
         targets: List[Tuple[str, int]] = []

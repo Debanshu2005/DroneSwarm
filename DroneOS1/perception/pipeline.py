@@ -213,6 +213,12 @@ class PerceptionPipeline:
             self._profile_e2e_ms.clear()
             self._profile_max_raw_conf = 0.0
 
+    def clear_tracks(self) -> None:
+        """Reset aggregator tracks upon GCS/GFS clear so persistent targets can be re-detected."""
+        if hasattr(self, "aggregator") and hasattr(self.aggregator, "clear"):
+            self.aggregator.clear()
+            logger.info(f"[{self.drone_id}] Cleared perception aggregator tracks on clear request.")
+
     def _flush_confirmed_alerts(self) -> None:
         """Log any newly confirmed track events with frames and latency to confirm."""
         if hasattr(self.aggregator, "last_confirmed_events"):

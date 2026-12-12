@@ -417,6 +417,9 @@ class UdpWebsocketRelay:
                     meta_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'gfs_instance_id'").fetchone()
                     if meta_row:
                         gfs_instance_id = str(meta_row["value"])
+                    rev_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'snapshot_revision'").fetchone()
+                    if rev_row:
+                        snapshot_revision = max(snapshot_revision, int(rev_row["value"]))
                 except Exception:
                     pass
                 cur.execute("""
@@ -504,48 +507,131 @@ class UdpWebsocketRelay:
             except Exception as e:
                 logger.warning(f"Failed to send snapshot response to client: {e}")
 
+    async def broadcast_to_websockets(self, payload: dict) -> None:
+        """Broadcast a JSON message dictionary to all connected WebSocket clients."""
+        if not self.clients:
+            return
+        msg_str = json.dumps(payload)
+        clients = tuple(self.clients)
+        results = await asyncio.gather(
+            *(asyncio.wait_for(ws.send(msg_str), timeout=self.ws_send_timeout) for ws in clients),
+            return_exceptions=True,
+        )
+        for ws, result in zip(clients, results):
+            if isinstance(result, Exception):
+                logger.warning(f"Dropping stalled WebSocket client {getattr(ws, 'remote_address', 'client')}: {result}")
+                self.clients.discard(ws)
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+
     async def _handle_gfs_clear_request(self, websocket, msg_dict: dict):
-        """Authoritative GFS clear request: clears all global objects and outbox events."""
+        """Authoritative GFS clear request: clears global/inbox/deferred state, drones, and connected apps."""
+        gfs_instance_id = None
+        new_rev = 1
         if self.gfs_db_path and Path(self.gfs_db_path).exists():
             try:
                 con = sqlite3.connect(self.gfs_db_path, timeout=5.0)
+                con.row_factory = sqlite3.Row
                 cur = con.cursor()
-                cur.execute("DELETE FROM global_objects")
-                cur.execute("DELETE FROM gfs_outbox_events")
+                stored_rev = 0
+                try:
+                    meta_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'gfs_instance_id'").fetchone()
+                    if meta_row:
+                        gfs_instance_id = str(meta_row["value"])
+                    rev_row = cur.execute("SELECT value FROM gfs_metadata WHERE key = 'snapshot_revision'").fetchone()
+                    if rev_row:
+                        stored_rev = int(rev_row["value"])
+                except Exception:
+                    pass
+                max_obj_ver = 0
+                try:
+                    ver_row = cur.execute("SELECT COALESCE(MAX(version), 0) AS max_v FROM global_objects").fetchone()
+                    if ver_row:
+                        max_obj_ver = int(ver_row["max_v"] or 0)
+                except Exception:
+                    pass
+                new_rev = max(stored_rev, max_obj_ver) + 1
+                try:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO gfs_metadata (key, value) VALUES ('snapshot_revision', ?)",
+                        (str(new_rev),),
+                    )
+                except Exception:
+                    pass
+                for tbl in (
+                    "global_track_identity_history",
+                    "deferred_observations",
+                    "inbox_packet_items",
+                    "inbox_packets",
+                    "observation_registry",
+                    "gfs_outbox_events",
+                    "global_objects",
+                ):
+                    try:
+                        cur.execute(f"DELETE FROM {tbl}")
+                    except sqlite3.OperationalError:
+                        pass
                 con.commit()
                 con.close()
-                logger.info("Cleared GFS database upon client request.")
+                logger.info(f"Cleared GFS database upon client request (snapshot_revision={new_rev}).")
             except Exception as e:
                 logger.error(f"Error clearing GFS database: {e}")
 
-        # Broadcast clear to every Pi's GFS on UDP 41458
+        # Broadcast clear to every Pi's GFS on UDP 41458 and perception_clear to all drones
         if self.transport:
+            now_ts = time.time()
             clear_pkt = self._sign_message_dict({
                 "msg_type": "gfs_clear",
                 "sender_id": "relay",
-                "timestamp": time.time(),
+                "timestamp": now_ts,
             })
-            encoded = json.dumps(clear_pkt).encode("utf-8")
+            encoded_gfs = json.dumps(clear_pkt).encode("utf-8")
             for target_host in dict.fromkeys([self.udp_broadcast_addr, "127.0.0.1"]):
                 if target_host:
                     try:
-                        self.transport.sendto(encoded, (target_host, 41458))
+                        self.transport.sendto(encoded_gfs, (target_host, 41458))
                     except Exception as e:
                         logger.warning(f"Failed sending gfs_clear to {target_host}:41458: {e}")
 
-        # Broadcast empty snapshot response to all connected clients
+            drone_clear_pkt = self._sign_message_dict({
+                "msg_type": "perception_clear",
+                "sender_id": "gs_01",
+                "timestamp": now_ts,
+            })
+            encoded_drone = json.dumps(drone_clear_pkt).encode("utf-8")
+            drone_targets = set()
+            if self.udp_target_host:
+                drone_targets.add((self.udp_target_host, self.udp_target_port))
+            elif self.udp_broadcast_addr:
+                drone_targets.add((self.udp_broadcast_addr, self.udp_target_port))
+            for ep in self.udp_target_endpoints.values():
+                if isinstance(ep, (tuple, list)) and len(ep) == 2:
+                    drone_targets.add((ep[0], int(ep[1])))
+            for ep in self.known_endpoints.values():
+                if isinstance(ep, (tuple, list)) and len(ep) == 2:
+                    drone_targets.add((ep[0], int(ep[1])))
+            for target_addr in drone_targets:
+                try:
+                    self.transport.sendto(encoded_drone, target_addr)
+                except Exception as e:
+                    logger.warning(f"Failed sending perception_clear to {target_addr}: {e}")
+
+        # Broadcast authoritative clear snapshot to all connected clients
         now_ms = int(time.time() * 1000)
         clear_snapshot = {
             "type": "gfs_snapshot_response",
             "msg_type": "gfs_snapshot_response",
-            "snapshot_revision": now_ms,
+            "cleared": True,
+            "gfs_instance_id": gfs_instance_id,
+            "snapshot_revision": new_rev,
             "watermark_event_id": 0,
             "timestamp_ms": now_ms,
             "objects": [],
             "tombstones": {}
         }
-        if hasattr(self, "broadcast_to_websockets"):
-            await self.broadcast_to_websockets(clear_snapshot)
+        await self.broadcast_to_websockets(clear_snapshot)
 
     async def _relay_ack_recovery_loop(self):
         """Periodically recovers and re-forwards unconfirmed ACKs to GFS."""

@@ -36,6 +36,7 @@ class MessageType(str, Enum):
     TEST_INJECT = "test_inject"
     TERMINAL_COMMAND = "terminal_command"
     DETECTION = "detection"
+    PERCEPTION_CLEAR = "perception_clear"
 
 class BaseMessage(BaseModel):
     msg_type: MessageType
@@ -274,4 +275,7 @@ class DetectionMessage(BaseMessage):
     frame_id: int = 0
     drone_session_id: Optional[str] = None
     session_generation: Optional[int] = None
+
+class PerceptionClearMessage(BaseMessage):
+    msg_type: MessageType = MessageType.PERCEPTION_CLEAR
 

@@ -818,4 +818,16 @@ console.log("Section 3: PhoneOS Provisional Detection Lifecycle Suite (12 Requir
   assert(g3["G-300"] === undefined, "Dismissed position within 2m stays dismissed across GFS switch");
 }
 
+// Phase 3: reconcileSnapshot with cleared=true must remove all active markers (both G- and local)
+{
+  const current = {
+    "G-1": { id: "G-1", lat: 47.64, lon: -122.14, confidence: 0.9 },
+    "drone1-s1-g0001": { id: "drone1-s1-g0001", lat: 47.641, lon: -122.141, confidence: 0.8 },
+  };
+  const tombs = { "G-old": { retiredAt: 1000, version: 1 } };
+  const afterClear = reconcileSnapshot(current, [], tombs, {}, 0, new Set(), [], null, true);
+  assert(Object.keys(afterClear).length === 0, "reconcileSnapshot with cleared=true removes all markers");
+  assert(Object.keys(tombs).length === 0, "reconcileSnapshot with cleared=true clears tombstones");
+}
+
 console.log("All garbage utility, recovery, and provisional lifecycle tests passed successfully!");

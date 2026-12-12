@@ -561,8 +561,17 @@ export function reconcileSnapshot(
   watermarkEventId = 0,
   dismissedIds = new Set(),
   dismissedPositions = [],
-  snapshotGfsInstanceId = null
+  snapshotGfsInstanceId = null,
+  cleared = false
 ) {
+  if (cleared) {
+    if (tombstones && typeof tombstones === 'object') {
+      for (const k of Object.keys(tombstones)) {
+        delete tombstones[k];
+      }
+    }
+    return {};
+  }
   const dismissedSet = dismissedIds instanceof Set ? dismissedIds : new Set(dismissedIds || []);
   const dismissedPosList = Array.isArray(dismissedPositions) ? dismissedPositions : [];
   const next = { ...currentGarbage };

@@ -223,6 +223,11 @@ class TrackAggregator:
         self.tracks: Dict[str, AggregatedTrack] = {}
         self.last_confirmed_events: List[Dict[str, Any]] = []
 
+    def clear(self) -> None:
+        """Reset active tracks and buffered confirmed events so re-observed targets emit fresh detections."""
+        self.tracks.clear()
+        self.last_confirmed_events.clear()
+
     def is_pair_nadir_geometry(self, h1: TrackHit, h2: TrackHit) -> bool:
         """Return True iff both observations are within NADIR_TOLERANCE_DEG of straight-down nadir."""
         off1 = compute_optical_axis_nadir_offset_deg(self.mount_pitch_deg, h1.roll_deg, h1.pitch_deg)
