@@ -6,7 +6,7 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -88,6 +88,45 @@ def resolve_device_and_provider(
 
     logger.info("perception device=%s provider=%s source=%s", resolved_device, provider, source)
     return (resolved_device, provider, source)
+
+
+def nms_float_xyxy(
+    boxes_xyxy: Sequence[Tuple[float, float, float, float]],
+    scores: Sequence[float],
+    iou_threshold: float = 0.5,
+    conf_threshold: float = 0.0,
+) -> List[int]:
+    """Greedy float-coordinate NMS matching Ultralytics IoU filtering."""
+    if not boxes_xyxy:
+        return []
+    boxes = np.asarray(boxes_xyxy, dtype=np.float64)
+    sc = np.asarray(scores, dtype=np.float64)
+    valid = np.where(sc >= conf_threshold)[0]
+    if len(valid) == 0:
+        return []
+    order = valid[np.argsort(-sc[valid], kind="mergesort")]
+    x1 = boxes[:, 0]
+    y1 = boxes[:, 1]
+    x2 = boxes[:, 2]
+    y2 = boxes[:, 3]
+    areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+
+    keep: List[int] = []
+    while len(order) > 0:
+        i = int(order[0])
+        keep.append(i)
+        if len(order) == 1:
+            break
+        rest = order[1:]
+        xx1 = np.maximum(x1[i], x1[rest])
+        yy1 = np.maximum(y1[i], y1[rest])
+        xx2 = np.minimum(x2[i], x2[rest])
+        yy2 = np.minimum(y2[i], y2[rest])
+        inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        union = areas[i] + areas[rest] - inter
+        iou = np.where(union > 0.0, inter / union, 0.0)
+        order = rest[iou <= iou_threshold]
+    return keep
 
 
 class GarbageDetector:
@@ -547,7 +586,7 @@ class GarbageDetector:
         padded = cv2.copyMakeBorder(
             resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color
         )
-        return padded, r, (pad_left, pad_top)
+        return padded, r, (float(left), float(top))
 
     def _sync_predict_onnxruntime(self, image) -> List[Detection]:
         """
@@ -668,9 +707,8 @@ class GarbageDetector:
             }
             return detections
 
-        nms_boxes = [[int(x1), int(y1), int(x2 - x1), int(y2 - y1)] for x1, y1, x2, y2 in boxes_ltrb]
-        indices = cv2.dnn.NMSBoxes(nms_boxes, confidences, self.confidence, self.iou)
-        if len(indices) == 0:
+        indices = nms_float_xyxy(boxes_ltrb, confidences, iou_threshold=self.iou, conf_threshold=self.confidence)
+        if not indices:
             postprocess_filter_ms = (time.perf_counter() - t_post_start) * 1000.0
             self.last_timing = {
                 "preprocess_ms": round(preprocess_ms, 2),
@@ -680,7 +718,7 @@ class GarbageDetector:
             }
             return detections
 
-        for idx in indices.flatten():
+        for idx in indices:
             x1, y1, x2, y2 = boxes_ltrb[idx]
             conf = confidences[idx]
             cls_id = class_ids[idx]
