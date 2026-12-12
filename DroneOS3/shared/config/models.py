@@ -124,6 +124,8 @@ class PerceptionConfig(BaseModel):
     warmup_frames: int = 3
     start_stagger_s: float = 0.25
     decoupled_capture: bool = True
+    capture_max_fps: Optional[float] = None
+    onnx_intra_op_threads: int = 2
     require_armed: bool = True
     max_fps: float = 1.0
     min_altitude_m: float = 2.0

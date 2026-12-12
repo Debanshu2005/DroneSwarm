@@ -12,6 +12,8 @@ classes: null
 warmup_frames: 3
 start_stagger_s: 0.25
 decoupled_capture: true
+capture_max_fps: 5.0
+onnx_intra_op_threads: 2
 max_fps: 1.0
 min_altitude_m: 2.0
 max_tilt_deg: 20.0

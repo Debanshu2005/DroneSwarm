@@ -371,6 +371,8 @@ class PerceptionPipeline:
                         await asyncio.sleep(0.1)
                         continue
 
+                capture_max_fps = getattr(self.config, "capture_max_fps", None)
+                cap_start = time.monotonic()
                 frame = await self.frame_source.get_frame()
                 if frame is not None and getattr(frame, "image", None) is not None:
                     # Sample telemetry immediately at capture time to pair pose directly with the frame
@@ -379,8 +381,12 @@ class PerceptionPipeline:
                     self._latest_telem = telem
                     self._latest_frame_id += 1
                     self._new_frame_event.set()
-                    # Cooperative yield so fast/mocked frame sources do not starve the event loop
-                    await asyncio.sleep(0.002)
+                    if capture_max_fps is not None and float(capture_max_fps) > 0:
+                        elapsed_cap = time.monotonic() - cap_start
+                        await asyncio.sleep(max(0.002, (1.0 / float(capture_max_fps)) - elapsed_cap))
+                    else:
+                        # Cooperative yield so fast/mocked frame sources do not starve the event loop
+                        await asyncio.sleep(0.002)
                 else:
                     await asyncio.sleep(0.005)
             except asyncio.CancelledError:

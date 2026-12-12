@@ -109,6 +109,7 @@ class GarbageDetector:
         min_area_ratio: float = 0.0,
         max_area_ratio: float = 1.0,
         max_aspect_ratio: float = 0.0,
+        onnx_intra_op_threads: int = 2,
     ):
         self.weights_path = Path(weights_path)
         self.imgsz = imgsz
@@ -119,6 +120,7 @@ class GarbageDetector:
         self.min_area_ratio = min_area_ratio
         self.max_area_ratio = max_area_ratio
         self.max_aspect_ratio = max_aspect_ratio
+        self.onnx_intra_op_threads = int(onnx_intra_op_threads)
 
         self.is_onnx = self.weights_path.suffix.lower() == ".onnx"
         self.resolved_device = "cpu"
@@ -196,48 +198,36 @@ class GarbageDetector:
         # Attempt loading through Ultralytics or ONNX Runtime
         try:
             if self.is_onnx:
-                # Try loading via Ultralytics (handles ONNX with exact YOLO postprocessing)
-                try:
-                    from ultralytics import YOLO
+                # Always run .onnx directly via ONNX Runtime to avoid pulling in PyTorch/Ultralytics
+                import onnxruntime as ort
 
-                    self._model = YOLO(str(self.weights_path), task="detect")
-                    attempt = self._retry_count
-                    self._available = True
-                    self._current_backoff_s = 0.0
-                    self._retry_count = 0
-                    self._last_error = ""
-                    if getattr(self, "_status", None) != "WARMING_UP":
-                        self._status = "OK"
-                    logger.info(
-                        "ONNX detector loaded via Ultralytics from %s on %s (attempt #%d).",
-                        self.weights_path,
-                        self.resolved_device,
-                        attempt,
-                    )
-                    return True
-                except ImportError:
-                    # Fallback to pure ONNX Runtime
-                    import onnxruntime as ort
-
-                    providers = [self.resolved_provider]
-                    if "CPUExecutionProvider" not in providers:
-                        providers.append("CPUExecutionProvider")
-                    self._ort_session = ort.InferenceSession(str(self.weights_path), providers=providers)
-                    self._load_ort_metadata()
-                    attempt = self._retry_count
-                    self._available = True
-                    self._current_backoff_s = 0.0
-                    self._retry_count = 0
-                    self._last_error = ""
-                    if getattr(self, "_status", None) != "WARMING_UP":
-                        self._status = "OK"
-                    logger.info(
-                        "ONNX detector loaded via ONNX Runtime from %s with provider %s (attempt #%d).",
-                        self.weights_path,
-                        self.resolved_provider,
-                        attempt,
-                    )
-                    return True
+                providers = [self.resolved_provider]
+                if "CPUExecutionProvider" not in providers:
+                    providers.append("CPUExecutionProvider")
+                sess_options = ort.SessionOptions()
+                if self.onnx_intra_op_threads > 0:
+                    sess_options.intra_op_num_threads = self.onnx_intra_op_threads
+                self._ort_session = ort.InferenceSession(
+                    str(self.weights_path),
+                    sess_options=sess_options,
+                    providers=providers,
+                )
+                self._load_ort_metadata()
+                attempt = self._retry_count
+                self._available = True
+                self._current_backoff_s = 0.0
+                self._retry_count = 0
+                self._last_error = ""
+                if getattr(self, "_status", None) != "WARMING_UP":
+                    self._status = "OK"
+                logger.info(
+                    "ONNX detector loaded via ONNX Runtime from %s with provider %s (intra_op_threads=%d, attempt #%d).",
+                    self.weights_path,
+                    self.resolved_provider,
+                    self.onnx_intra_op_threads,
+                    attempt,
+                )
+                return True
             else:
                 from ultralytics import YOLO
 

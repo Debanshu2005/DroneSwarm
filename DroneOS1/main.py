@@ -369,6 +369,7 @@ class DroneOSApp:
                     min_area_ratio=getattr(self.perception_cfg, "min_area_ratio", 0.0),
                     max_area_ratio=getattr(self.perception_cfg, "max_area_ratio", 1.0),
                     max_aspect_ratio=getattr(self.perception_cfg, "max_aspect_ratio", 0.0),
+                    onnx_intra_op_threads=getattr(self.perception_cfg, "onnx_intra_op_threads", 2),
                 )
                 # Model load & warm-up are dispatched asynchronously in executor via pipeline.start()
                 self.perception_pipeline = PerceptionPipeline(
@@ -610,9 +611,6 @@ class DroneOSApp:
                 self.mission_receiver.handle_duplicate(msg)
             elif msg.msg_type == MessageType.MISSION_CLEAR:
                 self.mission_receiver.handle_clear(msg)
-        elif msg.msg_type == MessageType.PERCEPTION_CLEAR:
-            if getattr(self, "perception_pipeline", None) is not None and hasattr(self.perception_pipeline, "clear_tracks"):
-                self.perception_pipeline.clear_tracks()
         elif msg.msg_type == MessageType.PERCEPTION_CLEAR:
             if getattr(self, "perception_pipeline", None) is not None and hasattr(self.perception_pipeline, "clear_tracks"):
                 self.perception_pipeline.clear_tracks()

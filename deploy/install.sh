@@ -54,7 +54,21 @@ sudo usermod -a -G dialout,video "$CURRENT_USER" || true
 
 # Install dependencies if Python virtual environment exists
 echo "Installing and updating Python dependencies..."
-if [ "$EDGE_MODE" = "true" ] || [ "$2" = "--edge" ] || [ "$2" = "edge" ]; then
+ARCH=$(uname -m 2>/dev/null || echo "")
+IS_PI=false
+if [ "$ARCH" = "aarch64" ] || grep -qi "raspberry pi" /proc/device-tree/model 2>/dev/null; then
+    IS_PI=true
+fi
+
+if [ "$2" = "--full" ] || [ "$2" = "full" ]; then
+    USE_EDGE=false
+elif [ "$EDGE_MODE" = "true" ] || [ "$2" = "--edge" ] || [ "$2" = "edge" ] || [ "$IS_PI" = "true" ]; then
+    USE_EDGE=true
+else
+    USE_EDGE=false
+fi
+
+if [ "$USE_EDGE" = "true" ]; then
     echo "Installing edge requirements from $WORK_DIR/requirements-edge.txt (ONNX runtime without torch)..."
     "$VENV_PYTHON" -m pip install --upgrade -r "$WORK_DIR/requirements-edge.txt" || echo "Warning: pip install encountered non-fatal issues."
 elif [ -f "$WORK_DIR/requirements.txt" ]; then
