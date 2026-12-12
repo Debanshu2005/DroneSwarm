@@ -59,6 +59,12 @@ def enqueue_global_object_event(
            VALUES (?, ?, 'PENDING')""",
         (event_id, json.dumps(payload_dict, sort_keys=True))
     )
+    event_seq = int(cur.lastrowid)
+    payload_dict["event_seq"] = event_seq
+    cur.execute(
+        "UPDATE gfs_outbox_events SET payload = ? WHERE rowid = ?",
+        (json.dumps(payload_dict, sort_keys=True), event_seq),
+    )
     return event_id
 
 

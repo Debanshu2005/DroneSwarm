@@ -469,7 +469,7 @@ class UdpWebsocketRelay:
                         }
 
                 try:
-                    cur.execute("SELECT COALESCE(MAX(id), 0) FROM gfs_outbox_events")
+                    cur.execute("SELECT COALESCE(MAX(rowid), 0) FROM gfs_outbox_events")
                     row_w = cur.fetchone()
                     if row_w:
                         watermark_event_id = int(row_w[0] or 0)

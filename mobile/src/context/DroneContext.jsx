@@ -8,7 +8,9 @@ import {
   savePersistedGarbage,
   loadPersistedTombstones,
   savePersistedTombstones,
-  reconcileSnapshot
+  reconcileSnapshot,
+  isEventCoveredByWatermark,
+  selectNextConnectedRelay
 } from '../utils/garbage';
 
 const DroneContext = createContext();
@@ -400,7 +402,7 @@ export const DroneProvider = ({ children }) => {
       setGarbage(prev => {
         let current = prev;
         for (const item of buffered) {
-          if (applyWatermark && item.msg.event_id && Number(item.msg.event_id) <= snapshotWatermarkRef.current) {
+          if (applyWatermark && isEventCoveredByWatermark(item.msg, snapshotWatermarkRef.current)) {
             continue;
           }
           current = mergeDetections(
@@ -421,6 +423,29 @@ export const DroneProvider = ({ children }) => {
       });
     };
 
+    const requestSnapshotFrom = (targetUrl) => {
+      if (!targetUrl) return;
+      isSnapshotPendingRef.current = true;
+      const reqId = `snap-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
+      currentSnapshotRequestIdRef.current = reqId;
+      if (snapshotTimeoutRef.current) {
+        clearTimeout(snapshotTimeoutRef.current);
+      }
+      snapshotTimeoutRef.current = setTimeout(() => {
+        if (isSnapshotPendingRef.current) {
+          console.warn("GFS snapshot request timed out after 3000ms; flushing buffered detections");
+          flushBufferedDetections(false);
+        }
+      }, 3000);
+      try {
+        manager.sendTo(targetUrl, {
+          type: "gfs_snapshot_request",
+          request_id: reqId,
+          timestamp: Date.now()
+        });
+      } catch (_) { }
+    };
+
     manager.onConnectionChange = (url, status, detail = {}) => {
       const anyConnected = Object.values(manager.connections).some(ws => ws.connected);
       const states = Object.values(manager.connectionStates || {}).map(entry => entry.state);
@@ -429,33 +454,30 @@ export const DroneProvider = ({ children }) => {
       const nextStatus = anyConnected ? "CONNECTED" : hasAuthFailure ? "AUTH_FAILED" : hasConnecting ? "CONNECTING" : "DISCONNECTED";
       setIsConnected(nextStatus);
       setConnectionError(hasAuthFailure ? (detail.reason || detail.error || "Relay authentication failed") : "");
-      if (!anyConnected || status === "DISCONNECTED") {
-        if (isSnapshotPendingRef.current || eventBufferRef.current.length > 0) {
-          flushBufferedDetections(false);
+      if (status === "DISCONNECTED") {
+        if (url && url === primaryGfsRelayUrlRef.current) {
+          const nextPrimary = selectNextConnectedRelay(manager.connections, url);
+          if (nextPrimary) {
+            primaryGfsRelayUrlRef.current = nextPrimary;
+            requestSnapshotFrom(nextPrimary);
+          } else {
+            primaryGfsRelayUrlRef.current = null;
+            if (isSnapshotPendingRef.current || eventBufferRef.current.length > 0) {
+              flushBufferedDetections(false);
+            }
+          }
+        } else if (!anyConnected) {
+          if (isSnapshotPendingRef.current || eventBufferRef.current.length > 0) {
+            flushBufferedDetections(false);
+          }
         }
       }
       if (status === "CONNECTED") {
+        if (!primaryGfsRelayUrlRef.current || !manager.connections[primaryGfsRelayUrlRef.current]?.connected) {
+          primaryGfsRelayUrlRef.current = url;
+        }
         if (!isSnapshotPendingRef.current) {
-          isSnapshotPendingRef.current = true;
-          const reqId = `snap-${Date.now()}-${Math.random().toString(36).substr(2, 6)}`;
-          currentSnapshotRequestIdRef.current = reqId;
-          if (snapshotTimeoutRef.current) {
-            clearTimeout(snapshotTimeoutRef.current);
-          }
-          snapshotTimeoutRef.current = setTimeout(() => {
-            if (isSnapshotPendingRef.current) {
-              console.warn("GFS snapshot request timed out after 3000ms; flushing buffered detections");
-              flushBufferedDetections(false);
-            }
-          }, 3000);
-          const targetUrl = manager.connections['ws://127.0.0.1:8081']?.connected ? 'ws://127.0.0.1:8081' : url;
-          try {
-            manager.sendTo(targetUrl, {
-              type: "gfs_snapshot_request",
-              request_id: reqId,
-              timestamp: Date.now()
-            });
-          } catch (_) { }
+          requestSnapshotFrom(url);
         }
       }
       addLog(
@@ -786,9 +808,12 @@ export const DroneProvider = ({ children }) => {
       currentSnapshotRequestIdRef.current = null;
       isSnapshotPendingRef.current = false;
 
+      let scopeReset = false;
       if (msg.gfs_instance_id && snapshotGfsInstanceIdRef.current && msg.gfs_instance_id !== snapshotGfsInstanceIdRef.current) {
         snapshotRevisionRef.current = 0;
         snapshotWatermarkRef.current = 0;
+        eventBufferRef.current = [];
+        scopeReset = true;
       }
       if (msg.gfs_instance_id) {
         snapshotGfsInstanceIdRef.current = msg.gfs_instance_id;
@@ -800,10 +825,18 @@ export const DroneProvider = ({ children }) => {
         flushBufferedDetections(false);
         return;
       }
+      if (incomingRev > snapshotRevisionRef.current) {
+        eventBufferRef.current = [];
+      }
       snapshotRevisionRef.current = Math.max(snapshotRevisionRef.current, incomingRev);
       const watermarkId = Number(msg.watermark_event_id || 0);
-      snapshotWatermarkRef.current = Math.max(snapshotWatermarkRef.current, watermarkId);
       const isCleared = Boolean(msg.cleared);
+      if (isCleared) {
+        snapshotWatermarkRef.current = 0;
+        eventBufferRef.current = [];
+      } else {
+        snapshotWatermarkRef.current = scopeReset ? watermarkId : Math.max(snapshotWatermarkRef.current, watermarkId);
+      }
 
       setGarbage(prev => {
         let current = reconcileSnapshot(
@@ -826,7 +859,7 @@ export const DroneProvider = ({ children }) => {
         if (!isCleared) {
           for (const item of buffered) {
             // Check if event is covered by snapshot watermark
-            if (item.msg.event_id && Number(item.msg.event_id) <= snapshotWatermarkRef.current) {
+            if (isEventCoveredByWatermark(item.msg, snapshotWatermarkRef.current)) {
               continue;
             }
             current = mergeDetections(

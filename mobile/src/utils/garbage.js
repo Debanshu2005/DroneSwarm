@@ -715,3 +715,26 @@ export function getProvisionalGarbage(garbage = {}) {
   }
   return result;
 }
+
+/**
+ * Return true if a live GFS detection event is already covered by a snapshot watermark.
+ * Uses integer event_seq (not UUID event_id).
+ */
+export function isEventCoveredByWatermark(msg, watermarkEventSeq = 0) {
+  if (!msg || typeof msg !== 'object') return false;
+  const seq = Number(msg.event_seq);
+  const wm = Number(watermarkEventSeq || 0);
+  return Number.isFinite(seq) && seq > 0 && wm > 0 && seq <= wm;
+}
+
+/**
+ * Pick the next connected relay URL when the current primary relay disconnects.
+ */
+export function selectNextConnectedRelay(connections = {}, droppedUrl = null) {
+  for (const [url, conn] of Object.entries(connections || {})) {
+    if (url !== droppedUrl && conn && conn.connected) {
+      return url;
+    }
+  }
+  return null;
+}

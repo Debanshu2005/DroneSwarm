@@ -170,6 +170,12 @@ class GFSService:
                     "INSERT INTO gfs_outbox_events (id, payload, status) VALUES (?, ?, 'PENDING')",
                     (ret_evt_id, json.dumps(ret_payload, sort_keys=True))
                 )
+                ret_seq = int(cur.lastrowid)
+                ret_payload["event_seq"] = ret_seq
+                cur.execute(
+                    "UPDATE gfs_outbox_events SET payload = ? WHERE rowid = ?",
+                    (json.dumps(ret_payload, sort_keys=True), ret_seq),
+                )
                 logger.info("Provisional object %s expired (TTL exceeded), transitioned to RETIRED (ver=%d)", eg_id, eg_ver)
 
             cur.execute(
@@ -821,6 +827,7 @@ class GFSService:
                             "gfs_instance_id": self.gfs_instance_id,
                             "timestamp": time.time(),
                             "event_id": payload.get("event_id"),
+                            "event_seq": payload.get("event_seq"),
                             "detections": [{
                                 "id": payload.get("global_id"),
                                 "global_id": payload.get("global_id"),
