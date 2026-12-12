@@ -30,12 +30,14 @@ function App() {
     isConnected,
     connectionError,
     testMode,
+    simMode,
     indoorMode,
     nowMs,
     wsManager,
     drones,
     showFirstRunPrompt,
     updateWsUrl,
+    connectSimulation,
     dismissFirstRunPrompt,
     getSwarmMLStatus
   } = useDroneContext();
@@ -133,7 +135,8 @@ function App() {
 
   const getHardwareIdentityStatus = () => {
      if (isConnected !== "CONNECTED") return { text: "OFFLINE", color: "var(--danger)" };
-     if (testMode) return { text: "SIMULATION / SITL", color: "var(--warning)" };
+     if (simMode) return { text: "SIMULATION / SITL", color: "var(--warning)" };
+     if (testMode) return { text: "DEMO MODE", color: "var(--warning)" };
      
      const droneList = Object.values(drones || {});
      if (droneList.length === 0) return { text: "UNKNOWN", color: "var(--text-muted)" };
@@ -316,11 +319,14 @@ function App() {
                   className="secondary-btn"
                   style={{padding: '8px', fontSize: '12px'}}
                   onClick={() => {
-                    updateWsUrl("ws://127.0.0.1:8081");
+                    connectSimulation(firstRunIp.trim() || "127.0.0.1");
                   }}
                 >
-                  🖥 Simulation Mode (localhost:8081-8084)
+                  🖥 Simulation Mode ({firstRunIp.trim() || "127.0.0.1"}:8081-8084)
                 </button>
+                <div style={{fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center'}}>
+                  On a phone, enter your PC's LAN IP above before tapping Simulation Mode.
+                </div>
                 <button
                   className="secondary-btn"
                   style={{padding: '6px', fontSize: '11px', opacity: 0.8}}

@@ -4,7 +4,8 @@ export function evaluateDroneHealth(drone) {
     // Evaluate if we are LIVE, STALE or OFFLINE
     const now = Date.now();
     const lastSeen = Math.max(drone.lastTelemetry || 0, drone.lastHeartbeat || 0, drone.lastSeen || 0);
-    const isStale = (now - lastSeen) > 4000;
+    const freshnessTs = drone.lastTelemetry ? drone.lastTelemetry : lastSeen;
+    const isStale = (now - freshnessTs) > 4000;
     const isOffline = (now - lastSeen) > 8000;
     
     if (isOffline) return 'UNKNOWN';
@@ -33,6 +34,7 @@ export function evaluatePreflightChecklist(drone) {
     
     const now = Date.now();
     const lastSeen = Math.max(drone.lastTelemetry || 0, drone.lastHeartbeat || 0, drone.lastSeen || 0);
+    const telemTs = drone.lastTelemetry ? drone.lastTelemetry : lastSeen;
     const isOffline = (now - lastSeen) > 8000;
     
     const t = drone.telemetry || {};
@@ -40,7 +42,7 @@ export function evaluatePreflightChecklist(drone) {
     return {
         CONNECTION: !isOffline ? 'PASS' : 'FAIL',
         HEARTBEAT: !isOffline ? 'PASS' : 'FAIL',
-        TELEMETRY: (now - lastSeen <= 4000) ? 'PASS' : (isOffline ? 'FAIL' : 'WARNING'),
+        TELEMETRY: (now - telemTs <= 4000) ? 'PASS' : (isOffline ? 'FAIL' : 'WARNING'),
         BATTERY: (t.battery_level >= 20) ? 'PASS' : (t.battery_level ? 'FAIL' : 'UNKNOWN'),
         PX4_HEALTH: (t.system_health === 'OK') ? 'PASS' : (t.system_health ? 'FAIL' : 'UNKNOWN'),
         ESTIMATOR: (t.gps_valid || t.optical_flow_valid || t.rangefinder_valid) ? 'PASS' : 'FAIL',
@@ -54,7 +56,7 @@ export function evaluatePreflightChecklist(drone) {
 export function evaluateTelemetryFreshness(drone) {
     if (!drone) return 'OFFLINE';
     const now = Date.now();
-    // A drone is actively communicating if either telemetry or heartbeat has arrived recently.
+    // Use any traffic (telemetry or heartbeat) to decide OFFLINE.
     const lastActive = Math.max(
         drone.lastTelemetry || 0,
         drone.lastHeartbeat || 0,
@@ -62,6 +64,11 @@ export function evaluateTelemetryFreshness(drone) {
     );
     
     if (lastActive === 0 || (now - lastActive) > 8000) return 'OFFLINE';
+    // If telemetry has ever arrived, use its age to decide LIVE vs STALE.
+    if (drone.lastTelemetry) {
+        return (now - drone.lastTelemetry) > 4000 ? 'STALE' : 'LIVE';
+    }
+    // Heartbeat-only fallback for drones that have never sent telemetry.
     if ((now - lastActive) > 4000) return 'STALE';
     return 'LIVE';
 }

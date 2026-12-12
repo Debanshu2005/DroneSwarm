@@ -70,6 +70,9 @@ export const DroneProvider = ({ children }) => {
   });
   const [relayAuthToken, setRelayAuthToken] = useState(() => safeStorageGet("PhoneOS_RelayAuthToken", ""));
   const [testMode, setTestMode] = useState(() => safeStorageGet("PhoneOS_TestMode", "false") === "true");
+  const [simMode, setSimMode] = useState(false);
+  const [resetCounter, setResetCounter] = useState(0);
+  const simHostRef = useRef(null);
   const [indoorMode, setIndoorMode] = useState(() => safeStorageGet("PhoneOS_IndoorMode", "false") === "true");
   const [eventLog, setEventLog] = useState([]);
   const [terminalLog, setTerminalLog] = useState([]);
@@ -98,12 +101,31 @@ export const DroneProvider = ({ children }) => {
     setShowFirstRunPrompt(false);
   };
 
+  const connectSimulation = (hostInput = "127.0.0.1") => {
+    const raw = String(hostInput || "").trim();
+    const stripped = raw.replace(/^wss?:\/\//i, "").split("/")[0];
+    const host = (stripped.split(":")[0] || "").trim() || "127.0.0.1";
+    simHostRef.current = host;
+    setSimMode(true);
+    setShowFirstRunPrompt(false);
+    const primaryUrl = `ws://${host}:8081`;
+    setWsUrl(primaryUrl);
+    safeStorageSet("PhoneOS_WsUrl", primaryUrl);
+    if (wsManager) {
+      [8081, 8082, 8083, 8084].forEach(port => wsManager.addConnection(host, port));
+    }
+    addLog(`Connecting Simulation relays on ${host}:8081-8084`, "INFO", "PHONEOS", null, "SIM_CONNECT");
+  };
+
   const resetConnections = () => {
     if (wsManager) {
       wsManager.resetConnections();
     }
+    simHostRef.current = null;
+    setSimMode(false);
     setWsUrl(BUILT_IN_DEFAULT_WS_URL);
     safeStorageSet("PhoneOS_WsUrl", BUILT_IN_DEFAULT_WS_URL);
+    setResetCounter(c => c + 1);
     addLog("Connections reset to default", "INFO", "PHONEOS", null, "CONNECTIONS_RESET");
   };
 
@@ -350,11 +372,14 @@ export const DroneProvider = ({ children }) => {
     const searchStr = typeof window !== 'undefined' ? window.location.search : '';
     const envObj = typeof import.meta !== 'undefined' ? import.meta.env : {};
 
-    if (shouldAutoConnectSimRelays(wsUrl, searchStr, envObj)) {
+    if (simHostRef.current) {
+      [8081, 8082, 8083, 8084].forEach(port => manager.addConnection(simHostRef.current, port));
+      setSimMode(true);
+    } else if (shouldAutoConnectSimRelays(wsUrl, searchStr, envObj)) {
       // Running against sim/dev: auto-connect to 4 drone relays (8081-8084)
-      // and enable test/sim mode so the header shows SIMULATION/SITL correctly
+      // and enable simMode label (without injecting demo drone_test_01..03)
       [8081, 8082, 8083, 8084].forEach(port => manager.addConnection('127.0.0.1', port));
-      setTestMode(true);
+      setSimMode(true);
     } else if (wsUrl && wsUrl !== BUILT_IN_DEFAULT_WS_URL) {
       // User has configured a custom wsUrl: add that connection (and keep it) even if saved connections exist
       manager.addConnection(wsUrl);
@@ -842,7 +867,7 @@ export const DroneProvider = ({ children }) => {
       clearInterval(hbInterval);
       manager.disconnectAll();
     };
-  }, [wsUrl, relayAuthToken]);
+  }, [wsUrl, relayAuthToken, resetCounter]);
 
   const sendCommand = (action, params = null, targetIds = null, isEmergency = false) => {
     if (!wsManager || isConnected !== "CONNECTED") return;
@@ -958,8 +983,8 @@ export const DroneProvider = ({ children }) => {
 
   const value = {
     wsManager, isConnected, drones, selectedDrones, swarmState,
-    wsUrl, setWsUrl, updateWsUrl, resetConnections, showFirstRunPrompt, dismissFirstRunPrompt, getSwarmMLStatus,
-    relayAuthToken, setRelayAuthToken, testMode, setTestMode, indoorMode, setIndoorMode, eventLog, nowMs, connectionError,
+    wsUrl, setWsUrl, updateWsUrl, resetConnections, connectSimulation, showFirstRunPrompt, dismissFirstRunPrompt, getSwarmMLStatus,
+    relayAuthToken, setRelayAuthToken, testMode, setTestMode, simMode, setSimMode, indoorMode, setIndoorMode, eventLog, nowMs, connectionError,
     sendCommand, sendTerminalCommand, sendParamRequest, toggleSelect, selectAll, selectNone, selectOnly, addLog,
     testOverrides, setTestOverride, clearTestOverrides, injectFailure, testSessionLog, clearTestSessionLog,
     garbage, dismissGarbage, clearGarbage, terminalLog, setTerminalLog, appendTerminalLog

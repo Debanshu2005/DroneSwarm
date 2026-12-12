@@ -16,10 +16,12 @@ export default function SettingsView() {
     wsUrl,
     updateWsUrl,
     resetConnections,
+    connectSimulation,
     drones
   } = useDroneContext();
 
   const [primaryUrl, setPrimaryUrl] = useState(wsUrl || "");
+  const [simHost, setSimHost] = useState("127.0.0.1");
   const [newId, setNewId] = useState("drone1");
   const [newIp, setNewIp] = useState("192.168.1.100");
   const [newPort, setNewPort] = useState("8080");
@@ -124,12 +126,18 @@ export default function SettingsView() {
                {/* Simulation quick-connect */}
                <div style={{borderTop: '1px solid var(--border)', paddingTop: '12px', marginTop: '4px'}}>
                   <div style={{fontSize: '12px', color: 'var(--text-muted)', marginBottom: '8px', fontWeight: 600}}>QUICK CONNECT</div>
-                  <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
+                  <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '6px'}}>
+                     <input
+                        className="input-field"
+                        style={{width: '140px', padding: '6px 8px', fontSize: '12px'}}
+                        value={simHost}
+                        onChange={e => setSimHost(e.target.value)}
+                        placeholder="127.0.0.1 (or PC LAN IP)"
+                     />
                      <button className="secondary-btn" style={{fontSize: '12px', padding: '6px 12px'}} onClick={() => {
-                        if (!wsManager) return;
-                        [8081, 8082, 8083, 8084].forEach(port => wsManager.addConnection('127.0.0.1', port));
+                        connectSimulation(simHost || '127.0.0.1');
                      }}>
-                        🖥 Simulation (localhost 8081–8084)
+                        🖥 Simulation ({(simHost || '127.0.0.1').trim()}:8081–8084)
                      </button>
                      <button className="secondary-btn" style={{fontSize: '12px', padding: '6px 12px'}} onClick={() => {
                         if (!wsManager) return;
@@ -138,6 +146,7 @@ export default function SettingsView() {
                         📡 Production Pi (:8080)
                      </button>
                   </div>
+                  <div style={{fontSize: '11px', color: 'var(--text-muted)'}}>Tip: Use your PC's LAN IP (instead of 127.0.0.1) when connecting from a phone.</div>
                </div>
             </div>
 
@@ -191,7 +200,7 @@ export default function SettingsView() {
                   </label>
                   <label style={{display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer'}}>
                      <input type="radio" name="systemMode" checked={testMode} onChange={() => setTestMode(true)} />
-                     <span>SIMULATION / SITL</span>
+                     <span>DEMO MODE (Simulated Test Drones)</span>
                   </label>
                </div>
             </div>

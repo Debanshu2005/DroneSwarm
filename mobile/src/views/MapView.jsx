@@ -56,7 +56,8 @@ const createDroneIcon = (color, heading, isArmed) => {
 };
 
 const getColorForDrone = (drone, isSelected) => {
-   if (drone.status === 'OFFLINE') return '#6B7280';
+   if (drone.status === 'OFFLINE' || drone.freshness === 'OFFLINE') return '#6B7280';
+   if (drone.freshness === 'STALE' || drone.status === 'DEGRADED') return '#F59E0B';
    if (drone.status === 'failsafe') return '#F97316';
    if (isSelected) return '#28d17c';
    return '#5de4ff';
@@ -251,14 +252,16 @@ export default function MapView() {
                const color = getColorForDrone(drone, isSelected);
                const icon = createDroneIcon(color, t.heading, t.armed_state === 'ARMED');
                const freshnessText = drone.freshness || (drone.status === 'OFFLINE' ? 'OFFLINE' : 'LIVE');
-               const opacity = (drone.status === 'OFFLINE' || drone.freshness === 'OFFLINE') ? 0.5 : 1.0;
+               const isStale = freshnessText === 'STALE' || drone.status === 'DEGRADED';
+               const opacity = (drone.status === 'OFFLINE' || drone.freshness === 'OFFLINE') ? 0.5 : (isStale ? 0.65 : 1.0);
 
                return (
                   <React.Fragment key={drone.id}>
                      <Marker position={[t.latitude, t.longitude]} icon={icon} opacity={opacity}>
                         <Popup>
                            <div style={{color: '#000'}}>
-                              <div style={{fontWeight: 'bold', borderBottom: '1px solid #ccc', paddingBottom: '4px', marginBottom: '4px'}}>{drone.id}</div>
+                              <div style={{fontWeight: 'bold', borderBottom: '1px solid #ccc', paddingBottom: '4px', marginBottom: '4px'}}>{drone.id} {isStale ? '(STALE)' : ''}</div>
+                              <div><strong>Status:</strong> {isStale ? 'STALE TELEMETRY' : drone.status}</div>
                               <div><strong>GPS:</strong> {freshnessText} ({t.gps_valid ? '3D FIX' : 'NO FIX'})</div>
                               <div><strong>Satellites:</strong> {t.satellites != null ? t.satellites : 'N/A'}</div>
                               <div><strong>HDOP:</strong> {t.hdop != null ? t.hdop : 'N/A'}</div>
