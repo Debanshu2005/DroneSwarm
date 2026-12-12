@@ -43,6 +43,17 @@ def resolve_serial(vehicle_name: str, conn_str: str) -> str:
     return conn_str
 
 
+def _is_udp_port_in_use(port: int) -> bool:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.bind(("0.0.0.0", port))
+        return False
+    except OSError:
+        return True
+    finally:
+        sock.close()
+
+
 def wait_for_relay_ready(relay_proc, host: str, port: int, timeout: float = 45.0) -> None:
     """Fail fast if a stale relay owns this drone's WebSocket endpoint."""
     deadline = time.monotonic() + timeout
@@ -120,6 +131,23 @@ def main():
         if is_sim:
             wait_for_relay_ready(relay_proc, "127.0.0.1", int(sim_ws_port))
 
+    gfs_proc = None
+    if is_sim and not external_relay:
+        gfs_inbox_port = int(os.environ.get("GFS_INBOX_UDP_PORT", "41458"))
+        if _is_udp_port_in_use(gfs_inbox_port):
+            print(f"[{drone_cfg.drone_id}] GFS already listening on UDP {gfs_inbox_port}; skipping GFS spawn.")
+        else:
+            gfs_env = os.environ.copy()
+            gfs_env.setdefault("GFS_OUTBOX_TARGETS", "127.0.0.1:14650")
+            gfs_env.setdefault("GFS_DB_PATH", "data/gfs.db")
+            print(f"[{drone_cfg.drone_id}] Starting GFS (outbox={gfs_env['GFS_OUTBOX_TARGETS']}, db={gfs_env['GFS_DB_PATH']})...")
+            gfs_proc = subprocess.Popen(
+                [sys.executable, "-u", "-m", "gfs.service"],
+                env=gfs_env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
     
     # 5. Run the DroneOS application
     from DroneOS.main import DroneOSApp
@@ -133,6 +161,14 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        if gfs_proc is not None:
+            print(f"[{drone_cfg.drone_id}] Terminating managed GFS (PID {gfs_proc.pid})...")
+            gfs_proc.terminate()
+            try:
+                gfs_proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                gfs_proc.kill()
+
         if relay_proc is not None:
             print(f"[{drone_cfg.drone_id}] Terminating managed Relay (PID {relay_proc.pid})...")
             relay_proc.terminate()
