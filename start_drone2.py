@@ -93,27 +93,32 @@ def main():
     is_sim = os.environ.get("DRONEOS_PROFILE") in ("sim", "test")
     sim_ws_port = "8082"  # Drone 2 relay WS port
     
-    # 3. Spawn Relay manually
-    relay_script = Path(__file__).resolve().parent / "relay" / "relay.py"
-    relay_args = sys.argv[1:]
-    if is_sim:
-        relay_args = ["--ws-host", "0.0.0.0", "--ws-port", "8082",
-                      "--udp-bind-host", "127.0.0.1", "--udp-bind-port", "14651",
-                      "--udp-target-host", "127.0.0.1", "--udp-target-port", "14551",
-                      "--udp-target", "drone1=127.0.0.1:14550",
-                      "--udp-target", "drone2=127.0.0.1:14551",
-                      "--udp-target", "drone3=127.0.0.1:14552",
-                      "--udp-target", "drone4=127.0.0.1:14553",
-                      "--relay-ack-db", "data/relay_acks_drone2.db",
-                      "--gfs-db-path", "data/gfs.db",
-                      "--allow-duplicate-ips"]
-    relay_proc = subprocess.Popen(
-        [sys.executable, "-u", str(relay_script)] + relay_args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
-    )
-    if is_sim:
-        wait_for_relay_ready(relay_proc, "127.0.0.1", int(sim_ws_port))
+    external_relay = os.environ.get("DRONEOS_EXTERNAL_RELAY", "").strip().lower() in ("1", "true", "yes")
+    relay_proc = None
+    if external_relay:
+        print(f"[{drone_cfg.drone_id}] Using external relay (DRONEOS_EXTERNAL_RELAY=1); skipping local relay spawn.")
+    else:
+        # 3. Spawn Relay manually
+        relay_script = Path(__file__).resolve().parent / "relay" / "relay.py"
+        relay_args = sys.argv[1:]
+        if is_sim:
+            relay_args = ["--ws-host", "0.0.0.0", "--ws-port", "8082",
+                          "--udp-bind-host", "127.0.0.1", "--udp-bind-port", "14651",
+                          "--udp-target-host", "127.0.0.1", "--udp-target-port", "14551",
+                          "--udp-target", "drone1=127.0.0.1:14550",
+                          "--udp-target", "drone2=127.0.0.1:14551",
+                          "--udp-target", "drone3=127.0.0.1:14552",
+                          "--udp-target", "drone4=127.0.0.1:14553",
+                          "--relay-ack-db", "data/relay_acks_drone2.db",
+                          "--gfs-db-path", "data/gfs.db",
+                          "--allow-duplicate-ips"]
+        relay_proc = subprocess.Popen(
+            [sys.executable, "-u", str(relay_script)] + relay_args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+        if is_sim:
+            wait_for_relay_ready(relay_proc, "127.0.0.1", int(sim_ws_port))
 
     # 5. Run the DroneOS1 application
     from DroneOS1.main import DroneOSApp
@@ -127,12 +132,13 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        print(f"[{drone_cfg.drone_id}] Terminating managed Relay (PID {relay_proc.pid})...")
-        relay_proc.terminate()
-        try:
-            relay_proc.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            relay_proc.kill()
+        if relay_proc is not None:
+            print(f"[{drone_cfg.drone_id}] Terminating managed Relay (PID {relay_proc.pid})...")
+            relay_proc.terminate()
+            try:
+                relay_proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                relay_proc.kill()
             
         print(f"[{drone_cfg.drone_id}] Lifecycle Manager exit.")
 
