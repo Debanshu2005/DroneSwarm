@@ -26,6 +26,7 @@ class PX4FlightController(IFlightController):
         self.config = config
         self.client: Optional['System'] = None
         self._connected = False
+        self._gps_info_received = False
         self._telemetry = self._empty_telemetry()
         self._active_tasks = set()
         self._mode_keepalive_task = None
@@ -620,8 +621,12 @@ class PX4FlightController(IFlightController):
                 import math
                 async for pos in self.client.telemetry.position():
                     self._mark_telemetry_fresh()
-                    self._telemetry.latitude = pos.latitude_deg if not math.isnan(pos.latitude_deg) else self._telemetry.latitude
-                    self._telemetry.longitude = pos.longitude_deg if not math.isnan(pos.longitude_deg) else self._telemetry.longitude
+                    has_lat = not math.isnan(pos.latitude_deg)
+                    has_lon = not math.isnan(pos.longitude_deg)
+                    self._telemetry.latitude = pos.latitude_deg if has_lat else self._telemetry.latitude
+                    self._telemetry.longitude = pos.longitude_deg if has_lon else self._telemetry.longitude
+                    if not self._gps_info_received and has_lat and has_lon and (pos.latitude_deg != 0.0 or pos.longitude_deg != 0.0):
+                        self._telemetry.gps_valid = True
                     if not math.isnan(pos.relative_altitude_m):
                         self._telemetry.altitude = pos.relative_altitude_m
             except asyncio.CancelledError:
@@ -726,6 +731,7 @@ class PX4FlightController(IFlightController):
             try:
                 async for gps_info in self.client.telemetry.gps_info():
                     self._mark_telemetry_fresh()
+                    self._gps_info_received = True
                     self._telemetry.gps_valid = gps_info.fix_type.name in ["FIX_2D", "FIX_3D", "FIX_DGPS", "RTK_FLOAT", "RTK_FIXED"]
             except asyncio.CancelledError:
                 raise
