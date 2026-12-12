@@ -151,6 +151,8 @@ class GeoreferencedDetection:
     img_h: Optional[int] = None
     roll_deg: Optional[float] = None
     pitch_deg: Optional[float] = None
+    photo_frame_timestamp: Optional[float] = None
+    photo_box: Optional[tuple] = None
 
 
 @dataclass
@@ -166,6 +168,7 @@ class AggregatorItem:
     altitude_agl: Optional[float] = None
     frames_to_confirm: int = 0
     seconds_to_confirm: float = 0.0
+    photo_detection: Optional[GeoreferencedDetection] = None
 
 
 class TrackAggregator:
@@ -281,7 +284,7 @@ class TrackAggregator:
 
         # Sort detections by confidence descending for greedy association
         sorted_dets = sorted(detections, key=lambda d: d.confidence, reverse=True)
-        matched_track_ids = set()
+        matched_detections: Dict[str, GeoreferencedDetection] = {}
         emitted_items: List[AggregatorItem] = []
 
         for det in sorted_dets:
@@ -289,7 +292,7 @@ class TrackAggregator:
             best_dist = float("inf")
 
             for tid, track in self.tracks.items():
-                if tid in matched_track_ids:
+                if tid in matched_detections:
                     continue
                 if track.is_vehicle_artifact:
                     continue
@@ -302,7 +305,7 @@ class TrackAggregator:
 
             if best_track_id is not None:
                 # Match to existing track
-                matched_track_ids.add(best_track_id)
+                matched_detections[best_track_id] = det
                 track = self.tracks[best_track_id]
 
                 new_hit = TrackHit(
@@ -517,7 +520,7 @@ class TrackAggregator:
                     hits_history=[hit0],
                 )
                 self.tracks[new_id] = track
-                matched_track_ids.add(new_id)
+                matched_detections[new_id] = det
 
         # Check emission criteria
         for track in self.tracks.values():
@@ -538,6 +541,7 @@ class TrackAggregator:
                     altitude_agl=track.altitude_agl,
                     frames_to_confirm=track.frames_to_confirm,
                     seconds_to_confirm=track.seconds_to_confirm,
+                    photo_detection=matched_detections.get(track.id),
                 )
                 emitted_items.append(item)
                 self.last_confirmed_events.append({
@@ -566,6 +570,7 @@ class TrackAggregator:
                             hits=track.hits,
                             status="update",
                             altitude_agl=track.altitude_agl,
+                            photo_detection=matched_detections.get(track.id),
                         )
                     )
 

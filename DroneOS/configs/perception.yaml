@@ -1,4 +1,5 @@
 enabled: true
+camera_photos: true
 source: "opencv"
 weights: "models/garbage.onnx"
 imgsz: 640

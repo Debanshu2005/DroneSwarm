@@ -11,7 +11,7 @@ import uuid
 import sqlite3
 from typing import List, Dict, Tuple, Optional, Any
 
-from gfs.models import OutboxEvent, GlobalObject
+from gfs.models import OutboxEvent, GlobalObject, camera_refs_from_sources
 from gfs.config import GFSConfig
 
 
@@ -43,6 +43,7 @@ def enqueue_global_object_event(
         "observation_count": glob.observation_count,
         "source_count": glob.source_count,
         "source_drones": list(glob.source_estimates.keys()),
+        "camera_refs": camera_refs_from_sources(glob.source_estimates),
         "first_seen_ms": glob.first_seen_ms,
         "last_seen_ms": glob.last_seen_ms,
         "version": glob.version,

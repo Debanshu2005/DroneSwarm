@@ -5,6 +5,7 @@ import {
   selectNextConnectedRelay,
   shouldReplayBufferedDetection,
 } from './garbage.js';
+import { requestCameraPhoto, startCameraPreview } from './cameraPhotos.js';
 
 function assert(cond, msg) {
   if (!cond) throw new Error(`Assertion failed: ${msg}`);
@@ -122,4 +123,65 @@ assert(replay.length === 2 && replay[0] === buffered[1] && replay[1] === buffere
 garbage = mergeDetections(garbage, replay[0].msg.detections, 'gfs', 10000, dismissedIds, false, tombstones, dismissedPositions);
 assert(garbage['G-live-2'] !== undefined, 'Newer live event after watermark is applied');
 
-console.log('Task 2 Relay Failover & EventSeq Watermark Tests Passed!');
+// Camera references survive a local marker being replaced by a snapshot.
+const sighting = { id: 'drone1-s1-g0001', lat: 47.64, lon: -122.14, confidence: 0.9 };
+const localWithPhoto = mergeDetections({}, [sighting], 'drone1', 1000);
+const fused = reconcileSnapshot(localWithPhoto, [{
+  ...backupSnapshot.objects[0], camera_refs: { drone2: 'drone2-s1-g0003' },
+}]);
+assert(fused['G-backup-1'].cameraRefs.drone1 === sighting.id, 'Keep the earlier local photo reference');
+assert(fused['G-backup-1'].cameraRefs.drone2 === 'drone2-s1-g0003', 'Keep each contributing drone’s photo');
+
+const connectionsForPhotos = { backup: { connected: true }, cameraOwner: { connected: true } };
+let listener;
+const photoManager = {
+  connections: connectionsForPhotos,
+  subscribe: (_, callback) => { listener = callback; },
+  unsubscribe: () => { listener = null; },
+  sendTo: (url, msg) => {
+    queueMicrotask(() => listener?.({
+      request_id: msg.request_id, status: url === 'cameraOwner' ? 'ok' : 'unavailable', jpeg: 'YWJj',
+    }, url));
+    return true;
+  },
+};
+const photo = await requestCameraPhoto(photoManager, 'drone1', sighting.id);
+assert(photo?.src === 'data:image/jpeg;base64,YWJj', 'Wait for the relay that has the image');
+assert(listener === null, 'Release the response subscription when the image arrives');
+connectionsForPhotos.cameraOwner.connected = false;
+assert(await requestCameraPhoto(photoManager, 'drone1', sighting.id) === photo, 'Keep the fetched photo across relay changes');
+assert(await requestCameraPhoto(photoManager, 'drone1', null) === null, 'A fresh still must come from a reachable camera');
+
+const previewRequests = [];
+connectionsForPhotos.cameraOwner.connected = true;
+photoManager.sendTo = (url, request) => {
+  previewRequests.push([url, request]);
+  if (request.type === 'camera_photo_request' && request.drone_id === 'drone2') {
+    queueMicrotask(() => listener?.({
+      request_id: request.request_id, status: url === 'cameraOwner' ? 'ok' : 'unavailable', jpeg: 'YWJj',
+    }, url));
+  }
+  return true;
+};
+let stoppedFirst;
+startCameraPreview(photoManager, 'drone1', {
+  onFrame: () => { throw new Error('Stopped preview delivered a frame'); },
+  onStop: unavailable => { stoppedFirst = !unavailable; },
+});
+let nextFrame;
+const twoFrames = new Promise(resolve => { nextFrame = resolve; });
+let frames = 0;
+const stopSecond = startCameraPreview(photoManager, 'drone2', {
+  onFrame: () => { if (++frames === 2) nextFrame(); },
+  onStop: () => {},
+});
+assert(stoppedFirst === true, 'Starting another drone preview stops the first');
+assert(previewRequests.some(([, msg]) => msg.type === 'camera_photo_cancel'), 'Cancel pending frames when switching');
+await twoFrames;
+stopSecond();
+const lastRequest = previewRequests.at(-1);
+assert(lastRequest[0] === 'cameraOwner' && lastRequest[1].drone_id === 'drone2', 'Subsequent preview requests use the camera owner relay');
+await new Promise(resolve => setTimeout(resolve, 500));
+assert(previewRequests.at(-1) === lastRequest, 'Stopping preview ends polling');
+
+console.log('Relay failover, watermark, and camera photo tests passed.');

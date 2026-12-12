@@ -8,6 +8,7 @@ import { useDeviceLocation } from '../hooks/useDeviceLocation';
 import { DEFAULT_MAP_CENTER, DIGITAL_SKY_AIRSPACE_URL, resolveAirspaceZone } from '../utils/airspace';
 import AirspaceZonePanel from '../components/AirspaceZonePanel';
 import GarbageLayer from '../components/GarbageLayer';
+import DroneCameraPopup from '../components/DroneCameraPopup';
 import { calculateDistance } from '../utils/geoUtils';
 
 delete L.Icon.Default.prototype._getIconUrl;
@@ -74,7 +75,7 @@ function RecenterAutomatically({ center }) {
 }
 
 export default function MapView() {
-  const { drones, selectedDrones, swarmState, garbage, dismissGarbage, clearGarbage } = useDroneContext();
+  const { drones, selectedDrones, swarmState, garbage, dismissGarbage, clearGarbage, wsManager } = useDroneContext();
   const [mapStyle, setMapStyle] = useState('satellite');
   const [centerTarget, setCenterTarget] = useState(null);
   const [showFormation, setShowFormation] = useState(true);
@@ -258,7 +259,7 @@ export default function MapView() {
                return (
                   <React.Fragment key={drone.id}>
                      <Marker position={[t.latitude, t.longitude]} icon={icon} opacity={opacity}>
-                        <Popup>
+                        <DroneCameraPopup manager={wsManager} droneId={drone.id}>
                            <div style={{color: '#000'}}>
                               <div style={{fontWeight: 'bold', borderBottom: '1px solid #ccc', paddingBottom: '4px', marginBottom: '4px'}}>{drone.id} {isStale ? '(STALE)' : ''}</div>
                               <div><strong>Status:</strong> {isStale ? 'STALE TELEMETRY' : drone.status}</div>
@@ -270,7 +271,7 @@ export default function MapView() {
                               <div><strong>Heading:</strong> {t.heading != null ? `${t.heading} deg` : 'N/A'}</div>
                               <div><strong>Mode:</strong> {t.flight_mode || 'N/A'}</div>
                            </div>
-                        </Popup>
+                        </DroneCameraPopup>
                      </Marker>
                      {drone.path && drone.path.length > 1 && (
                         <Polyline
@@ -336,6 +337,7 @@ export default function MapView() {
                showConfirmed={showConfirmed}
                showProvisional={showProvisional}
                onDismiss={dismissGarbage}
+               cameraManager={wsManager}
             />
          </MapContainer>
       </div>

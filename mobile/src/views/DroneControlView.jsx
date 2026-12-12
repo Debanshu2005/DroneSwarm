@@ -7,6 +7,8 @@ import {
   Plus, Minus, Settings, X, LocateFixed, Radar, Crosshair, Trash2
 } from 'lucide-react';
 import GarbageLayer from '../components/GarbageLayer';
+import CameraStill from '../components/CameraStill';
+import DroneCameraPopup from '../components/DroneCameraPopup';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { MapContainer, TileLayer, Marker, Polyline, CircleMarker, Popup, useMap } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -78,10 +80,11 @@ export default function DroneControlView({ setView }) {
   const {
     drones, nowMs, sendCommand, isConnected, indoorMode, setIndoorMode,
     selectedDrones, selectAll, selectOnly,
-    garbage, dismissGarbage, clearGarbage
+    garbage, dismissGarbage, clearGarbage, wsManager
   } = useDroneContext();
 
   const [mapStyle, setMapStyle] = useState('satellite');
+  const [cameraPanelOpen, setCameraPanelOpen] = useState(false);
   const [centerMode, setCenterMode] = useState('DRONE');
   const [centerTarget, setCenterTarget] = useState(null);
   const [showConfirmed, setShowConfirmed] = useState(true);
@@ -280,9 +283,9 @@ export default function DroneControlView({ setView }) {
                return (
                   <React.Fragment key={id}>
                      <Marker position={[t.latitude, t.longitude]} icon={icon}>
-                        <Popup>
+                        <DroneCameraPopup manager={wsManager} droneId={id}>
                            <div style={{color: '#000', fontWeight: 'bold'}}>{id}</div>
-                        </Popup>
+                        </DroneCameraPopup>
                      </Marker>
                      {d.path && d.path.length > 1 && (
                         <Polyline 
@@ -313,6 +316,7 @@ export default function DroneControlView({ setView }) {
                showConfirmed={showConfirmed}
                showProvisional={showProvisional}
                onDismiss={dismissGarbage}
+               cameraManager={wsManager}
             />
          </MapContainer>
          </ErrorBoundary>
@@ -497,6 +501,12 @@ export default function DroneControlView({ setView }) {
          <div className="hud-middle">
             {/* LEFT COLUMN */}
             <div className="hud-left">
+               {activeId && (
+                  <details className="control-panel" onToggle={event => setCameraPanelOpen(event.currentTarget.open)}>
+                     <summary className="panel-header">CAMERA · {activeId}</summary>
+                     {cameraPanelOpen && <CameraStill key={activeId} manager={wsManager} droneId={activeId} />}
+                  </details>
+               )}
                <div className="control-panel">
                   <div className="panel-header">FLIGHT MODE</div>
                   <div className="mode-toggle">

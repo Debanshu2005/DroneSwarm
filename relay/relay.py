@@ -31,6 +31,8 @@ from DroneOS.shared.protocol.messages import (
     canonical_signature_payload,
     sign_payload_dict,
 )
+from DroneOS.perception.camera_photos import CameraPhotos
+from gfs.models import camera_refs_from_sources
 
 def init_relay_ack_db(db_path: str):
     """Initializes the durable SQLite ledger for relay ACK persistence."""
@@ -81,6 +83,7 @@ class UdpWebsocketRelay:
         self.ws_send_timeout = ws_send_timeout
 
         self.clients = set()
+        self.camera_requests = {}
         self.known_endpoints = {} # Target ID to address tuple
 
         # We need a reference to the loop
@@ -261,6 +264,9 @@ class UdpWebsocketRelay:
         except Exception as e:
             logger.error(f"WebSocket error: {e}")
         finally:
+            camera_request = self.camera_requests.pop(websocket, None)
+            if camera_request:
+                camera_request[1].cancel()
             self.clients.discard(websocket)
 
     async def forward_ws_to_udp(self, message: str, websocket=None):
@@ -269,6 +275,17 @@ class UdpWebsocketRelay:
 
         try:
             msg_dict = json.loads(message)
+            if isinstance(msg_dict, dict) and msg_dict.get('type') == 'camera_photo_request':
+                if websocket is not None and websocket not in self.camera_requests:
+                    task = asyncio.create_task(self._send_camera_photo(websocket, msg_dict))
+                    self.camera_requests[websocket] = (msg_dict.get("request_id"), task)
+                return
+            if isinstance(msg_dict, dict) and msg_dict.get('type') == 'camera_photo_cancel':
+                active = self.camera_requests.get(websocket)
+                if active and active[0] == msg_dict.get("request_id"):
+                    del self.camera_requests[websocket]
+                    active[1].cancel()
+                return
             if isinstance(msg_dict, dict) and msg_dict.get('type') == 'gfs_outbox_ack':
                 await self._handle_gfs_outbox_ack(msg_dict)
                 return
@@ -401,6 +418,52 @@ class UdpWebsocketRelay:
         except Exception as e:
             logger.error(f"Error marking ACK confirmed: {e}")
 
+    async def _send_camera_photo(self, websocket, request):
+        try:
+            request_id = request.get("request_id")
+            if not isinstance(request_id, str) or len(request_id) > 100:
+                return
+            drone_id = request.get("drone_id")
+            track_id = request.get("track_id")
+            photo = None
+            try:
+                photos = CameraPhotos(drone_id)
+                if track_id is None:
+                    token = await asyncio.to_thread(photos.request_preview)
+                    path = photos.directory / "preview.json"
+                    deadline = time.monotonic() + 3.0
+                else:
+                    token = None
+                    path = photos.photo_path(track_id)
+                    # The detection event can arrive just before its JPEG is saved.
+                    deadline = time.monotonic() + 0.6
+                while True:
+                    candidate = await asyncio.to_thread(photos.read, path)
+                    if isinstance(candidate, dict) and candidate.get("jpeg"):
+                        recorded_token = candidate.get("preview_token")
+                        if token is None or (isinstance(recorded_token, int) and recorded_token >= token):
+                            photo = candidate
+                            break
+                    if time.monotonic() >= deadline:
+                        break
+                    await asyncio.sleep(0.05 if token is not None else 0.15)
+            except (OSError, ValueError):
+                pass
+            result = {
+                "type": "camera_photo_response", "request_id": request_id,
+                "drone_id": drone_id, "track_id": track_id,
+                "status": "ok" if photo else "unavailable",
+            }
+            if photo:
+                result.update(jpeg=photo["jpeg"], captured_at_ms=photo["captured_at_ms"], confidence=photo.get("confidence"))
+            await asyncio.wait_for(websocket.send(json.dumps(result)), timeout=self.ws_send_timeout)
+        except (websockets.exceptions.ConnectionClosed, asyncio.TimeoutError):
+            pass
+        finally:
+            active = self.camera_requests.get(websocket)
+            if active and active[1] is asyncio.current_task():
+                del self.camera_requests[websocket]
+
     async def _handle_gfs_snapshot_request(self, websocket, msg_dict: dict):
         """Authoritative GFS snapshot recovery for GCS clients (Contract B)."""
         now_ms = int(time.time() * 1000)
@@ -439,9 +502,12 @@ class UdpWebsocketRelay:
 
                     col_keys = row.keys()
                     src_drones = []
+                    camera_refs = {}
                     if "source_estimates_json" in col_keys and row["source_estimates_json"]:
                         try:
-                            src_drones = list(json.loads(row["source_estimates_json"]).keys())
+                            source_estimates = json.loads(row["source_estimates_json"])
+                            src_drones = list(source_estimates)
+                            camera_refs = camera_refs_from_sources(source_estimates)
                         except Exception:
                             pass
 
@@ -465,6 +531,7 @@ class UdpWebsocketRelay:
                             "observation_count": row["observation_count"],
                             "source_count": row["source_count"],
                             "source_drones": src_drones,
+                            "camera_refs": camera_refs,
                             "version": ver,
                             "first_seen_ms": row["first_seen_ms"],
                             "last_seen_ms": row["last_seen_ms"],

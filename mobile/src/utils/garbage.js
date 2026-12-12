@@ -136,6 +136,17 @@ export function isValidDetectionItem(item) {
  * @param {Record<string, {retiredAt: number, version: number}>} tombstones - Tombstone registry
  * @returns {Record<string, object>} Updated garbage state dictionary
  */
+function cameraRefsOf(item, localDroneId) {
+  if (item.camera_refs && typeof item.camera_refs === 'object' && !Array.isArray(item.camera_refs)) {
+    return item.camera_refs;
+  }
+  const id = item.id || '';
+  if (localDroneId && id.startsWith(`${localDroneId}-s`) && /-s\d+-g\d+$/.test(id)) {
+    return { [localDroneId]: id };
+  }
+  return {};
+}
+
 export function mergeDetections(
   prevById = {},
   items = [],
@@ -211,6 +222,7 @@ export function mergeDetections(
     }
 
     const syntheticFlag = Boolean(rawItem.synthetic || isSynthetic);
+    const cameraRefs = cameraRefsOf(rawItem, isGlobalCandidate || syntheticFlag ? null : droneId);
     let incomingLifecycle = rawItem.lifecycle_state;
     if (!incomingLifecycle) {
       if (isRetired) {
@@ -248,6 +260,7 @@ export function mergeDetections(
           ...existing,
           lastSeen: nowMs,
           seenBy,
+          cameraRefs: { ...existing.cameraRefs, ...cameraRefs },
         };
         continue;
       }
@@ -282,6 +295,7 @@ export function mergeDetections(
 
       nextById[mappedExistingKey] = {
         ...existing,
+        cameraRefs: { ...existing.cameraRefs, ...cameraRefs },
         lat: updatedLat,
         lon: updatedLon,
         confidence: Math.max(existing.confidence, Number(rawItem.confidence)),
@@ -308,6 +322,7 @@ export function mergeDetections(
           if (key.startsWith('G-') || locObj.global_id) continue;
           const d = calculateDistance(Number(rawItem.lat), Number(rawItem.lon), locObj.lat, locObj.lon);
           if (d <= MULTI_DRONE_MERGE_RADIUS_M) {
+            nextById[mappedExistingKey].cameraRefs = { ...locObj.cameraRefs, ...nextById[mappedExistingKey].cameraRefs };
             if (Array.isArray(locObj.seenBy)) {
               for (const s of locObj.seenBy) {
                 if (!nextById[mappedExistingKey].seenBy.includes(s)) nextById[mappedExistingKey].seenBy.push(s);
@@ -358,6 +373,7 @@ export function mergeDetections(
           ...existing,
           lastSeen: nowMs,
           seenBy,
+          cameraRefs: { ...existing.cameraRefs, ...cameraRefs },
         };
         continue;
       }
@@ -378,6 +394,7 @@ export function mergeDetections(
       const isConfirmed = seenBy.length >= 2 || existing.lifecycle_state === LifecycleState.CONFIRMED;
       nextById[matchedKey] = {
         ...existing,
+        cameraRefs: { ...existing.cameraRefs, ...cameraRefs },
         lat: avgLat,
         lon: avgLon,
         confidence: Math.max(existing.confidence, Number(rawItem.confidence)),
@@ -398,6 +415,7 @@ export function mergeDetections(
     // 5. Rule C: New object
     nextById[itemId] = {
       id: itemId,
+      cameraRefs,
       label: rawItem.label || 'rubbish',
       confidence: Number(rawItem.confidence),
       lat: Number(rawItem.lat),
@@ -428,6 +446,7 @@ export function mergeDetections(
           if (key === itemId) continue;
           if ((key.startsWith('G-') || oldObj.global_id) && oldObj.gfs_instance_id && oldObj.gfs_instance_id !== incomingGfsId) {
             if (calculateDistance(Number(rawItem.lat), Number(rawItem.lon), oldObj.lat, oldObj.lon) <= 2.0) {
+              nextById[itemId].cameraRefs = { ...oldObj.cameraRefs, ...nextById[itemId].cameraRefs };
               delete nextById[key];
             }
           }
@@ -439,6 +458,7 @@ export function mergeDetections(
         if (key.startsWith('G-') || locObj.global_id) continue;
         const d = calculateDistance(Number(rawItem.lat), Number(rawItem.lon), locObj.lat, locObj.lon);
         if (d <= MULTI_DRONE_MERGE_RADIUS_M) {
+          nextById[itemId].cameraRefs = { ...locObj.cameraRefs, ...nextById[itemId].cameraRefs };
           if (Array.isArray(locObj.seenBy)) {
             for (const s of locObj.seenBy) {
               if (!nextById[itemId].seenBy.includes(s)) nextById[itemId].seenBy.push(s);
@@ -638,6 +658,7 @@ export function reconcileSnapshot(
     const objGfsId = rawObj.gfs_instance_id || snapshotGfsInstanceId || null;
     next[id] = {
       id,
+      cameraRefs: { ...existing?.cameraRefs, ...cameraRefsOf(rawObj) },
       label: rawObj.label || 'rubbish',
       confidence: Number(rawObj.confidence || 0.8),
       lat: Number(rawObj.lat),
@@ -662,6 +683,7 @@ export function reconcileSnapshot(
         if (key === id) continue;
         if ((key.startsWith('G-') || oldObj.global_id) && oldObj.gfs_instance_id && oldObj.gfs_instance_id !== objGfsId) {
           if (calculateDistance(Number(rawObj.lat), Number(rawObj.lon), oldObj.lat, oldObj.lon) <= 2.0) {
+            next[id].cameraRefs = { ...oldObj.cameraRefs, ...next[id].cameraRefs };
             delete next[key];
           }
         }
@@ -674,6 +696,7 @@ export function reconcileSnapshot(
       if (key.startsWith('G-') || locObj.global_id) continue;
       const d = calculateDistance(Number(rawObj.lat), Number(rawObj.lon), locObj.lat, locObj.lon);
       if (d <= MULTI_DRONE_MERGE_RADIUS_M) {
+        next[id].cameraRefs = { ...locObj.cameraRefs, ...next[id].cameraRefs };
         if (Array.isArray(locObj.seenBy)) {
           for (const s of locObj.seenBy) {
             if (!next[id].seenBy.includes(s)) next[id].seenBy.push(s);

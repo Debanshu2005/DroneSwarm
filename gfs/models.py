@@ -238,6 +238,15 @@ class SourceEstimate:
     observation_count: int
 
 
+def camera_refs_from_sources(sources):
+    refs = {}
+    for drone, source in sources.items():
+        track_id = source.get("local_track_id") if isinstance(source, dict) else source.local_track_id
+        if isinstance(track_id, str) and track_id:
+            refs[drone] = track_id
+    return refs
+
+
 @dataclass
 class GlobalObject:
     global_id: str

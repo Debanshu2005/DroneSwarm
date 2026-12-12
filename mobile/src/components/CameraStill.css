@@ -1,0 +1,43 @@
+.camera-still {
+  margin: 8px 0;
+}
+
+.camera-still img {
+  display: block;
+  width: min(270px, 66vw);
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.camera-still-caption {
+  margin: 4px 0 8px;
+  color: #4b5563;
+  font-size: 11px;
+}
+
+.camera-still-button, .camera-source-select select {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  background: #f8fafc;
+  color: #172554;
+  font: inherit;
+}
+
+.camera-still-button:disabled {
+  opacity: 0.6;
+}
+
+.camera-still-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.camera-source-select {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}

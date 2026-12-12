@@ -841,6 +841,7 @@ class GFSService:
                                 "lifecycle_state": payload.get("lifecycle_state", "CONFIRMED"),
                                 "confirmation_method": payload.get("confirmation_method"),
                                 "provisional_reason": payload.get("provisional_reason"),
+                                "camera_refs": payload.get("camera_refs", {}),
                                 "expires_at_ms": payload.get("expires_at_ms"),
                                 "hits": payload.get("observation_count", 1),
                                 "synthetic": False,

@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import { LifecycleState } from '../utils/garbage';
+import CameraStill from './CameraStill';
 
 /**
  * Resolve marker color based on detection confidence:
@@ -60,12 +61,34 @@ const createGarbageIcon = (confidence, isSynthetic, lifecycleState) => {
   });
 };
 
+function DetectionPhotos({ refs = {}, manager }) {
+  const views = Object.entries(refs).filter(([, trackId]) => typeof trackId === 'string' && trackId);
+  const [selected, setSelected] = useState(null);
+  if (!views.length) return <div className="camera-still-caption">No detection photo for this marker.</div>;
+  const [droneId, trackId] = views.find(([id]) => id === selected) || views[0];
+  return (
+    <>
+      {views.length > 1 && (
+        <label className="camera-source-select">
+          Camera view
+          <select value={droneId} onChange={event => setSelected(event.target.value)}>
+            {views.map(([id]) => <option key={id} value={id}>{id}</option>)}
+          </select>
+        </label>
+      )}
+      <CameraStill key={trackId} manager={manager} droneId={droneId} trackId={trackId} />
+    </>
+  );
+}
+
 export default function GarbageLayer({
   garbage = {},
   showConfirmed = true,
   showProvisional = true,
-  onDismiss
+  onDismiss,
+  cameraManager
 }) {
+  const [openMarkerId, setOpenMarkerId] = useState(null);
   const items = Object.values(garbage).filter((item) => {
     if (!item || !Number.isFinite(item.lat) || !Number.isFinite(item.lon)) return false;
     const isProv = (item.lifecycle_state === LifecycleState.PROVISIONAL);
@@ -85,8 +108,11 @@ export default function GarbageLayer({
         const seenByDrones = item.seenBy && item.seenBy.length > 0 ? item.seenBy.join(', ') : item.reportingDrone;
 
         return (
-          <Marker key={item.id} position={[item.lat, item.lon]} icon={icon}>
-            <Popup>
+          <Marker key={item.id} position={[item.lat, item.lon]} icon={icon} eventHandlers={{
+            popupopen: () => setOpenMarkerId(item.id),
+            popupclose: () => setOpenMarkerId(current => current === item.id ? null : current),
+          }}>
+            <Popup maxWidth={320}>
               <div style={{ color: '#111827', minWidth: '200px', fontSize: '12px' }}>
                 <div style={{ fontWeight: 700, borderBottom: '1px solid #e5e7eb', paddingBottom: '4px', marginBottom: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <span>{item.id}</span>
@@ -127,6 +153,7 @@ export default function GarbageLayer({
                 <div style={{ marginBottom: '2px' }}><strong>First Seen:</strong> {firstSeenStr}</div>
                 <div style={{ marginBottom: '2px' }}><strong>Last Seen:</strong> {lastSeenStr}</div>
                 <div style={{ marginBottom: '6px' }}><strong>Coords:</strong> {item.lat.toFixed(6)}, {item.lon.toFixed(6)}</div>
+                {openMarkerId === item.id && <DetectionPhotos refs={item.cameraRefs} manager={cameraManager} />}
                 <button
                   type="button"
                   style={{

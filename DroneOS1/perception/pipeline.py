@@ -1,11 +1,13 @@
 """Perception processing pipeline: captures, detects, geolocates, aggregates, and broadcasts."""
 
 import asyncio
+from collections import deque
 import math
 import time
 from typing import Dict, List, Optional, Any, Tuple
 
 from DroneOS1.perception.aggregator import GeoreferencedDetection, TrackAggregator
+from DroneOS1.perception.camera_photos import CameraPhotos, PREVIEW_INTERVAL_NS
 from DroneOS1.perception.detector import GarbageDetector
 from DroneOS1.perception.frame_sources import FrameSource
 from DroneOS1.perception.types import Frame
@@ -117,6 +119,12 @@ class PerceptionPipeline:
         self.last_rejection_reason: Optional[str] = None
         self.last_step_stats: dict = {}
         self._deferred_buffer: List[Dict[str, Any]] = []
+        self.camera_photos = CameraPhotos(drone_id) if getattr(config, "camera_photos", False) is True else None
+        self._camera_lock = asyncio.Lock()
+        self._recent_camera_frame: Optional[Frame] = None
+        self._evidence_frames = deque(maxlen=4)
+        self._preview_task: Optional[asyncio.Task] = None
+        self._photo_task: Optional[asyncio.Task] = None
 
         # Decoupled frame capture state (runs capture in dedicated task; keeps latest frame only)
         self.decoupled_capture = bool(getattr(config, "decoupled_capture", True))
@@ -351,6 +359,60 @@ class PerceptionPipeline:
             dict(self._diag_rejection_histogram),
         )
 
+    async def _read_camera_frame(self, *, reuse_recent=False, newer_than=0):
+        async with self._camera_lock:
+            recent = self._recent_camera_frame
+            if reuse_recent and recent is not None and recent.timestamp > newer_than and 0 <= time.time() - recent.timestamp <= 0.25:
+                return recent
+            frame = await self.frame_source.get_frame()
+            if self.camera_photos and frame is not None and frame.image is not None:
+                self._recent_camera_frame = frame
+            return frame
+
+    async def _serve_camera_previews(self):
+        photos = self.camera_photos
+        last_request = None
+        last_frame_timestamp = 0.0
+        next_announce = 0.0
+        next_preview = 0.0
+        while True:
+            try:
+                if time.monotonic() >= next_announce:
+                    await asyncio.to_thread(photos.announce)
+                    next_announce = time.monotonic() + 10
+                if time.monotonic() >= next_preview:
+                    token = photos.preview_request_token()
+                    if token is not None and token != last_request and 0 <= time.time_ns() // PREVIEW_INTERVAL_NS - token < 10:
+                        last_request = token
+                        next_preview = time.monotonic() + PREVIEW_INTERVAL_NS / 1e9
+                        frame = await self._read_camera_frame(reuse_recent=True, newer_than=last_frame_timestamp)
+                        if frame is not None and frame.image is not None:
+                            last_frame_timestamp = frame.timestamp
+                            await asyncio.to_thread(photos.write, photos.directory / "preview.json", frame, preview_token=token)
+            except Exception as exc:
+                logger.debug("[%s] Camera preview unavailable: %s", self.drone_id, exc)
+            await asyncio.sleep(0.05)
+
+    def _save_detection_photos(self, items):
+        if not self.camera_photos or (self._photo_task and not self._photo_task.done()):
+            return
+        frames = {frame.timestamp: frame for frame in self._evidence_frames}
+        samples = []
+        for item in items:
+            sighting = item.photo_detection
+            if sighting and sighting.photo_box and sighting.photo_frame_timestamp in frames:
+                samples.append((item.id, frames[sighting.photo_frame_timestamp], sighting.photo_box, sighting.confidence))
+            if len(samples) >= 8:
+                break
+        if samples:
+            self._photo_task = asyncio.create_task(self._write_detection_photos(samples))
+
+    async def _write_detection_photos(self, samples):
+        try:
+            await asyncio.to_thread(self.camera_photos.save_detections, samples)
+        except Exception as exc:
+            logger.debug("[%s] Detection photo unavailable: %s", self.drone_id, exc)
+
     async def _capture_loop(self) -> None:
         """
         Dedicated background capture task. Continuously acquires frames from frame_source.
@@ -373,7 +435,7 @@ class PerceptionPipeline:
 
                 capture_max_fps = getattr(self.config, "capture_max_fps", None)
                 cap_start = time.monotonic()
-                frame = await self.frame_source.get_frame()
+                frame = await self._read_camera_frame()
                 got_frame = frame is not None and getattr(frame, "image", None) is not None
                 if got_frame:
                     # Sample telemetry immediately at capture time to pair pose directly with the frame
@@ -417,19 +479,30 @@ class PerceptionPipeline:
             return
         self._running = True
         self._task = asyncio.create_task(self.run_loop())
+        if self.camera_photos:
+            self._preview_task = asyncio.create_task(self._serve_camera_previews())
 
     async def stop(self, close_detector: bool = True, close_source: bool = True) -> None:
         """Stop perception pipeline and release resources."""
         self._running = False
+        if self._preview_task:
+            self._preview_task.cancel()
+            await asyncio.gather(self._preview_task, return_exceptions=True)
+            self._preview_task = None
         await self.stop_capture()
         self._latest_frame = None
         self._latest_telem = None
+        self._recent_camera_frame = None
+        self._evidence_frames.clear()
         if self._task and not self._task.done():
             self._task.cancel()
             try:
                 await self._task
             except asyncio.CancelledError:
                 pass
+        if self._photo_task:
+            await self._photo_task
+            self._photo_task = None
         if close_source:
             await self.frame_source.close()
         if close_detector:
@@ -677,7 +750,7 @@ class PerceptionPipeline:
             self._last_processed_frame_id = self._latest_frame_id
             self._new_frame_event.clear()
         else:
-            frame = await self.frame_source.get_frame()
+            frame = await self._read_camera_frame()
             telem = await self.fc.get_telemetry()
         if frame is None or frame.image is None:
             self.last_rejection_reason = "FRAME_ACQUISITION_FAILED"
@@ -788,6 +861,8 @@ class PerceptionPipeline:
         logger.debug("[%s] Inference latency: %.2f ms (raw: %d)", self.drone_id, infer_latency_ms, len(detections) if detections else 0)
 
         self.last_step_stats["raw_detections"] = len(detections) if detections else 0
+        if detections and self.camera_photos:
+            self._evidence_frames.append(frame)
         now_curr = time.time()
 
         # Re-evaluate previously deferred detections buffered from recent frames
@@ -987,6 +1062,7 @@ class PerceptionPipeline:
                     "drone_lon": drone_lon,
                     "alt": alt,
                     "obs_time": obs_time,
+                    "photo_frame_timestamp": frame.timestamp,
                     "deadline": now_curr + buf_window,
                 })
                 continue
@@ -1008,6 +1084,8 @@ class PerceptionPipeline:
                     img_h=h,
                     roll_deg=roll,
                     pitch_deg=pitch,
+                    photo_frame_timestamp=frame.timestamp,
+                    photo_box=det.bbox_xyxy,
                 )
             )
 
@@ -1062,6 +1140,7 @@ class PerceptionPipeline:
 
         self.last_rejection_reason = None
         self.last_step_stats["rejection_reason"] = None
+        self._save_detection_photos(emitted_items)
 
         # 7. Chunk and Broadcast (<= 10 items per message)
         is_synthetic = bool(getattr(self.frame_source, "is_synthetic", False))
@@ -1359,6 +1438,8 @@ class PerceptionPipeline:
                         img_h=item.get("img_h"),
                         roll_deg=item.get("roll"),
                         pitch_deg=item.get("pitch"),
+                        photo_frame_timestamp=item.get("photo_frame_timestamp"),
+                        photo_box=item["det"].bbox_xyxy,
                     )
                 )
             elif is_deadline_expired:
