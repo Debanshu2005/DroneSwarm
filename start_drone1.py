@@ -1,5 +1,6 @@
 import asyncio
 import glob
+import signal
 import socket
 import subprocess
 import sys
@@ -167,7 +168,7 @@ def main():
             try:
                 gfs_proc.wait(timeout=5.0)
             except subprocess.TimeoutExpired:
-                gfs_proc.kill()
+                gfs_proc.send_signal(getattr(signal, "SIGKILL", signal.SIGTERM))
 
         if relay_proc is not None:
             print(f"[{drone_cfg.drone_id}] Terminating managed Relay (PID {relay_proc.pid})...")
