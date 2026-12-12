@@ -22,7 +22,7 @@ if [ ! -f "$TEMPLATE_FILE" ]; then
     exit 1
 fi
 
-# Locate Python in venv
+# Locate Python in venv (never fall back to system python3)
 if [ -f "$WORK_DIR/.venv-pi/bin/python" ]; then
     VENV_PYTHON="$WORK_DIR/.venv-pi/bin/python"
 elif [ -f "$WORK_DIR/venv/bin/python" ]; then
@@ -30,7 +30,9 @@ elif [ -f "$WORK_DIR/venv/bin/python" ]; then
 elif [ -f "$WORK_DIR/.venv/bin/python" ]; then
     VENV_PYTHON="$WORK_DIR/.venv/bin/python"
 else
-    VENV_PYTHON=$(which python3)
+    echo "Error: No virtual environment found (.venv-pi, venv, or .venv) in $WORK_DIR."
+    echo "Create one first, for example: python3 -m venv .venv-pi"
+    exit 1
 fi
 
 START_SCRIPT="start_drone${DRONE_NUM}.py"
@@ -70,13 +72,36 @@ fi
 
 if [ "$USE_EDGE" = "true" ]; then
     echo "Installing edge requirements from $WORK_DIR/requirements-edge.txt (ONNX runtime without torch)..."
-    "$VENV_PYTHON" -m pip install --upgrade -r "$WORK_DIR/requirements-edge.txt" || echo "Warning: pip install encountered non-fatal issues."
+    if ! "$VENV_PYTHON" -m pip install -r "$WORK_DIR/requirements-edge.txt"; then
+        echo "Error: pip install failed for $WORK_DIR/requirements-edge.txt."
+        exit 1
+    fi
 elif [ -f "$WORK_DIR/requirements.txt" ]; then
     echo "Installing requirements from $WORK_DIR/requirements.txt..."
-    "$VENV_PYTHON" -m pip install --upgrade -r "$WORK_DIR/requirements.txt" || echo "Warning: pip install encountered non-fatal issues."
+    if ! "$VENV_PYTHON" -m pip install -r "$WORK_DIR/requirements.txt"; then
+        echo "Error: pip install failed for $WORK_DIR/requirements.txt."
+        exit 1
+    fi
 elif [ -f "$WORK_DIR/DroneOS/requirements.txt" ]; then
     echo "Installing requirements from $WORK_DIR/DroneOS/requirements.txt..."
-    "$VENV_PYTHON" -m pip install --upgrade -r "$WORK_DIR/DroneOS/requirements.txt" || echo "Warning: pip install encountered non-fatal issues."
+    if ! "$VENV_PYTHON" -m pip install -r "$WORK_DIR/DroneOS/requirements.txt"; then
+        echo "Error: pip install failed for $WORK_DIR/DroneOS/requirements.txt."
+        exit 1
+    fi
+fi
+
+# Verify required runtime imports using the exact service interpreter
+echo "Verifying required Python imports with $VENV_PYTHON..."
+if ! "$VENV_PYTHON" -c "import onnxruntime, scipy, websockets"; then
+    echo "Error: Required Python package import check failed (onnxruntime, scipy, websockets)."
+    exit 1
+fi
+
+UNIT_FILE_CHECK="deploy/phoneos-drone${DRONE_NUM}.service"
+if grep -q "DRONEOS_PERCEPTION_SOURCE=picamera2" "$TEMPLATE_FILE" "$UNIT_FILE_CHECK" 2>/dev/null || [ "${DRONEOS_PERCEPTION_SOURCE:-}" = "picamera2" ]; then
+    if ! "$VENV_PYTHON" -c "import picamera2" 2>/dev/null; then
+        echo "Warning: DRONEOS_PERCEPTION_SOURCE=picamera2 is configured, but 'import picamera2' failed in $VENV_PYTHON."
+    fi
 fi
 
 # Generate service file from template
