@@ -223,4 +223,15 @@ When multiple drones in the swarm observe the same ground target:
 1. **AirSim Scenery Gap**: Default AirSim environments (Blocks, CityEnviron) contain clean, sterile terrain textures with zero litter. Use `ImageFolderSource` or custom 3D litter meshes in Unreal Engine for realistic testing.
 2. **Flat-Ground Assumption**: Ray-ground intersection assumes constant ground elevation ($Z = \text{ground\_elevation\_m}$). In hilly or sloped terrain, positional error increases with distance from nadir.
 3. **GPS Accuracy**: Detections are georeferenced relative to the drone's reported GPS coordinates. Commercial civilian GNSS receivers typically exhibit $1.5 - 3.0$ m horizontal variance.
-4. **Raspberry Pi 5 Deployment**: On ARM64 Linux (Raspberry Pi 5), run PyTorch CPU or export the model to ONNX using `yolo export model=models/garbage.pt format=onnx imgsz=640` for execution via ONNX Runtime or NCNN.
+4. **Raspberry Pi 5 Edge Runtime (`models/garbage.onnx`)**:
+   - `.onnx` weights always load directly via `onnxruntime.InferenceSession` (never importing Ultralytics/PyTorch) with `onnx_intra_op_threads: 2` and `capture_max_fps: 5.0` in `DroneOS/configs/perception.yaml`.
+   - Letterbox unscaling uses the integer `(left, top)` padding actually applied, and postprocessing uses float NumPy greedy NMS (`nms_float_xyxy`) matching Ultralytics.
+   - `TrackAggregator` emits session-scoped IDs (`droneN-s<gen>-g<seq>`) and rejects vehicle-attached shadow artifacts using the nadir expected-shift model (`vehicle_artifact_mode: "auto"`).
+5. **Global Fusion Service (`gfs/`), Clear & Relay Failover**:
+   - Single-drone detections at `>= 0.55` stay `PROVISIONAL` (`SINGLE_DRONE`, no TTL expiry); two distinct drones promote the `G-` marker to `CONFIRMED`.
+   - Outbox events carry a monotonic integer `event_seq` (`gfs_outbox_events.rowid`) paired with `watermark_event_id` in snapshot responses.
+   - `gfs_clear` and `perception_clear` packets use typed Pydantic serialization and a shared canonical HMAC signing helper (`canonical_signature_payload` / `sign_payload_dict`), clearing GFS state, drone `TrackAggregator` tracks, and connected app markers (`cleared: true`).
+   - When the primary relay disconnects in the mobile app, `DroneContext` fails over to the next connected relay and immediately requests a fresh `gfs_snapshot_request`.
+6. **Detection Stills & On-Demand Live Preview (`camera_photos.py`)**:
+   - Highest-confidence detection stills are saved under `data/camera/<drone_id>/track-<track_id>.json` (max `128` files per drone, `<= 120 KB` JPEG).
+   - In the mobile app, **Flight Control → `CAMERA · <droneId>`** (and Map popups) support **Refresh camera** and **Start preview** (~3 fps, `480` px max side, works even while disarmed).

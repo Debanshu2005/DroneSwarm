@@ -76,12 +76,8 @@ cd Projects
 git clone https://github.com/Debanshu2005/DroneSwarm.git PhoneOS
 cd PhoneOS
 
-# Set up virtual environment
-python3 -m venv venv
-source venv/bin/activate
-pip install --upgrade pip
-pip install -r DroneOS1/requirements.txt   # (or relevant drone instance)
-pip install mavsdk grpcio psutil websockets pyyaml pydantic
+# Set up virtual environment (.venv-pi is detected automatically by deploy/install.sh)
+python3 -m venv .venv-pi
 ```
 
 ---
@@ -102,11 +98,14 @@ To configure a drone to automatically boot DroneOS and the network relay on syst
 ```
 
 ### 4.2 What `install.sh` Does:
-1. Copies `deploy/phoneos-drone<N>.service` to `/etc/systemd/system/`.
-2. Sets strict file permissions (`644`).
-3. Reloads the systemd daemon (`systemctl daemon-reload`).
-4. Enables the service to start automatically on system boot.
-5. Immediately starts the service.
+1. Requires an existing virtual environment (`.venv-pi`, `venv`, or `.venv`); exits with an error rather than falling back to system `python3`.
+2. Auto-detects `aarch64` / Raspberry Pi and installs `requirements-edge.txt` (ONNX Runtime without PyTorch/Ultralytics; override with `--full`) without `--upgrade`, failing immediately if `pip` fails.
+3. Verifies `onnxruntime`, `scipy`, and `websockets` imports using the exact venv Python interpreter (and warns if `DRONEOS_PERCEPTION_SOURCE=picamera2` is configured without `picamera2` installed).
+4. Installs and enables three systemd services:
+   - `phoneos-drone<N>.service` (sets `DRONEOS_EXTERNAL_RELAY=1` so `start_drone<N>.py` does not spawn a duplicate relay)
+   - `phoneos-relay.service` (`relay/relay.py` on WS `8080`, UDP `14550`/`14551`)
+   - `phoneos-gfs.service` (`python -m gfs.service` with `CPUQuota=80%`, `MemoryMax=512M`, `Nice=5`, targeting `127.0.0.1:14551`)
+5. Reloads systemd (`systemctl daemon-reload`) and restarts all three services.
 
 ### 4.3 Service Resource Constraints
 To prevent runaway memory or CPU usage from freezing the Raspberry Pi and locking out SSH sessions, each service unit enforces strict cgroups limits:
@@ -128,18 +127,18 @@ RestartSec=5s
 
 ### 5.1 Checking Live Service Status
 ```bash
-systemctl status phoneos-drone1
+sudo systemctl status phoneos-drone1 phoneos-relay phoneos-gfs
 ```
 
 ### 5.2 Streaming Real-Time Journal Logs
 ```bash
-journalctl -u phoneos-drone1 -f
+sudo journalctl -u phoneos-drone1 -u phoneos-relay -u phoneos-gfs -f
 ```
 
 ### 5.3 Manual Restart or Stop
 ```bash
-sudo systemctl restart phoneos-drone1
-sudo systemctl stop phoneos-drone1
+sudo systemctl restart phoneos-drone1 phoneos-relay phoneos-gfs
+sudo systemctl stop phoneos-drone1 phoneos-relay phoneos-gfs
 ```
 
 ---

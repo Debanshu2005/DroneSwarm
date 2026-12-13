@@ -87,12 +87,14 @@ PhoneOS_Swarm/
 │   ├── adapters/           # Hardware abstraction layer (PX4, AirSim)
 │   ├── configs/            # YAML configuration files
 │   ├── core/               # Core flight, safety, mission, and swarm logic
+│   ├── perception/         # ONNX/YOLO garbage detection, geolocation, tracking, camera stills
 │   ├── shared/             # Shared protocols, networking, and message definitions
 │   └── tests/              # Unit and integration tests for DroneOS
-├── deploy/                 # Systemd services and deployment scripts
+├── deploy/                 # Systemd services (drone, relay, GFS) and install.sh
+├── gfs/                    # Global Fusion Service (SQLite outbox, multi-drone marker fusion)
 ├── mobile/                 # React/Capacitor mobile application (PhoneOS GCS)
 ├── relay/                  # UDP-to-WebSocket bridge for GCS communication
-├── scripts/                # Helper scripts (e.g., AirSim smoke tests)
+├── scripts/                # Sim launcher, perception parity, profiling, and validation scripts
 └── start_drone*.py         # Lifecycle managers for specific drone nodes
 ```
 
@@ -107,13 +109,14 @@ DroneOS runs on the companion computer and acts as the brain of the drone.
 * **Mission Manager:** Handles the storage, progression, and execution of complex multi-waypoint missions.
 * **Swarm Management:** Manages peer discovery and heartbeats for multi-drone operations (supporting up to 4 drones natively).
 * **Decision Engine:** Periodically evaluates telemetry and swarm state to make autonomous movement decisions.
-* **Perception Subsystem:** Non-blocking aerial garbage detector (fine-tuned on the UAVVaste dataset) with flat-ground WGS84 geolocation, multi-frame track aggregation, and swarm marker fusion. See [Garbage Detection Guide](doc/guides/garbage-detection.md).
+* **Perception Subsystem:** Non-blocking aerial garbage detector (`models/garbage.onnx` via pure ONNX Runtime on Raspberry Pi 5, or `models/garbage.pt` via Ultralytics on GPU/desktop) with flat-ground WGS84 geolocation, nadir expected-shift vehicle-artifact rejection, session-scoped track aggregation (`droneN-sX-gYYYY`), and bounded detection stills + on-demand ~3 fps live camera preview (`camera_photos.py`). See [Garbage Detection Guide](doc/guides/garbage-detection.md).
+* **Global Fusion Service (`gfs/`):** Runs on every Pi (`phoneos-gfs.service`) and in simulation (`start_drone1.py`), ingesting drone detections on UDP `41458`, fusing multi-drone sightings into `G-` markers (`SINGLE_DRONE` remains `PROVISIONAL`; two distinct drones promote to `CONFIRMED`), and delivering monotonic `event_seq`-ordered updates to the relay.
 
 ### Mobile App (Ground Control Station)
 The PhoneOS GCS is a responsive React-based ground control station.
-* Connects to multiple drones via WebSocket through `relay.py`.
-* Provides a multi-drone dashboard with live synchronized telemetry.
-* Displays artificial horizons for the entire swarm simultaneously in a responsive grid layout.
+* Connects to multiple drones via WebSocket through `relay.py` with automatic primary-relay GFS failover and snapshot reconciliation.
+* Provides a multi-drone dashboard with live synchronized telemetry (`LIVE` / `STALE` / `OFFLINE` freshness), map view with quadcopter markers and garbage marker popups, and **Flight Control** (`CAMERA · <droneId>` live preview & stills).
+* Supports **Simulation Mode** (`<PC_LAN_IP>:8081-8084`) separately from demo mode.
 
 ## 5. Flight Controller Integration
 PhoneOS Swarm uses the Adapter Pattern to interface with flight controllers.
@@ -258,7 +261,10 @@ For a Raspberry Pi (or Linux) setup:
 git clone https://github.com/Debanshu2005/DroneSwarm.git
 cd DroneSwarm
 
-# Run the setup script to install dependencies and systemd services
+# Create the Pi virtual environment first (required by install.sh)
+python3 -m venv .venv-pi
+
+# Install edge dependencies (auto-detected on aarch64/Pi) and enable drone, relay, and GFS systemd services
 ./deploy/install.sh 1
 ```
 
@@ -290,10 +296,14 @@ cd android
 The resulting APK will be at `mobile/android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ### Running in Simulation (AirSim)
-1. Download and run an AirSim environment.
+1. Download and run an AirSim environment (`127.0.0.1:41451`).
 2. Copy the settings: `cp scripts/airsim_settings_example.json ~/Documents/AirSim/settings.json` (on Windows).
-3. Set `adapter_type: "airsim"` in `configs/flight.yaml`.
-4. Run the smoke test:
+3. Launch all 4 simulated drones, relays (`8081`–`8084`), and GFS (`start_drone1.py` spawns `gfs.service` targeting `127.0.0.1:14650`):
+```bash
+python scripts/run_sim_swarm.py
+```
+4. In the mobile/web app, tap **Simulation Mode** (using `127.0.0.1` on the same PC, or your PC's LAN IP from a phone) to connect `8081`–`8084`.
+5. For a single-drone smoke test:
 ```bash
 python scripts/airsim_smoke_test.py --pkg DroneOS --vehicle Drone1
 ```
@@ -316,12 +326,14 @@ Swarm logic and adapter unit tests can be found in the `/tests/` directories.
 | Component | Status |
 |---|---|
 | DroneOS Architecture | Implemented |
-| PX4/MAVSDK Integration | Implemented |
-| AirSim Integration | Implemented |
+| PX4/MAVSDK Integration | Implemented (with position fallback for `gps_valid`) |
+| AirSim Integration | Implemented (4-drone formation & perception validated) |
 | Telemetry & Command Pipeline | Implemented |
-| React Mobile GCS | Implemented |
+| Garbage Detection & GFS Fusion | Implemented (ONNX Runtime edge + GFS multi-drone confirmation) |
+| Live Camera Preview & Detection Stills | Implemented (`camera_photos.py` + app viewer) |
+| React Mobile GCS & Android APK | Implemented |
 | Swarm Communication | Implemented |
-| Hardware Validation | Requires Physical Testing |
+| Hardware Validation | Verified single-drone flight, camera, and GFS on RPi 5; multi-drone field flight pending |
 
 ## 22. Known Limitations
 * Real-flight swarm behavior requires physical validation and tuning.
