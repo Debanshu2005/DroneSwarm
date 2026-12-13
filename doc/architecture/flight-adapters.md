@@ -160,3 +160,5 @@ class AdapterFactory:
         else:
             raise ValueError(f"Unknown adapter type: {config.adapter_type}")
 ```
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

@@ -113,3 +113,5 @@ flowchart TB
 - **For Field Deployment & Ops:** Follow the [Hardware Deployment Guide](guides/hardware-deployment.md).
 - **For Flight Controllers & Swarm Engineers:** Study [DroneOS Internals](architecture/droneos-internals.md) and [Swarm Coordination & Healing](architecture/swarm-coordination-healing.md).
 - **For Incoming Maintainers:** Review the [Engineering Handoff Document](handoff/engineering-handoff.md) and [Troubleshooting Runbook](handoff/troubleshooting-and-faq.md).
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

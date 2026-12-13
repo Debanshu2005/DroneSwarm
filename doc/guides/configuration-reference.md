@@ -136,3 +136,5 @@ Unique identifier for the drone instance:
 drone_id: "drone1"                     # Unique swarm identifier ("drone1" - "drone4")
 vehicle_name: "Drone1"                 # Target vehicle name in AirSim / MAVLink
 ```
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

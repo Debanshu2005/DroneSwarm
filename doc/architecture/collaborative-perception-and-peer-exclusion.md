@@ -250,3 +250,5 @@ The perception and peer-exclusion subsystem is protected by a multi-tier automat
    ```
 4. **Monitor Diagnostics During Formation:**
    Diagnostic events are logged to `ml/reports/peer_exclusion_diagnostics/events.jsonl` with full trace IDs, camera poses, peer CPA metrics, and filter rejection rationales.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

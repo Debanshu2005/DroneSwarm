@@ -103,3 +103,5 @@ cd android
 
 The compiled APK will be generated at:
 `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

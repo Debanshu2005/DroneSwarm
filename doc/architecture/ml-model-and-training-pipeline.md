@@ -135,3 +135,5 @@ The machine learning subsystem is protected by dedicated unit and regression tes
 - `test_prepare_dataset.py`: Tests annotation formatting, split distribution, and bounds checking.
 - `test_onnx_export.py`: Validates ONNX export integrity and output tensor parity with PyTorch.
 - `test_temporal_confirmation.py`: Confirms multi-frame hit accumulation and greedy track merging.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

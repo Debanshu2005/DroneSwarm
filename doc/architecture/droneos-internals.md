@@ -155,3 +155,5 @@ DroneOS includes a natural language parser (`core/terminal_controller.py` and `s
   - `"formation V spacing 15m"`
   - `"form diamond spacing 20m"`
   - `"formation column spacing 12m"`
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

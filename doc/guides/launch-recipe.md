@@ -113,3 +113,5 @@ When perception is enabled:
   - `status: "DEGRADED"` with exact actionable reason if dependencies or model weights are missing or if camera acquisition fails.
   - `status: "DISABLED"` if perception was disabled via `--no-perception` or config.
 - The Mobile App / GCS aggregates these statuses into a swarm-level indicator: **"ML: 4/4 OK"**.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

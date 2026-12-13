@@ -235,3 +235,5 @@ When multiple drones in the swarm observe the same ground target:
 6. **Detection Stills & On-Demand Live Preview (`camera_photos.py`)**:
    - Highest-confidence detection stills are saved under `data/camera/<drone_id>/track-<track_id>.json` (max `128` files per drone, `<= 120 KB` JPEG).
    - In the mobile app, **Flight Control → `CAMERA · <droneId>`** (and Map popups) support **Refresh camera** and **Start preview** (~3 fps, `480` px max side, works even while disarmed).
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

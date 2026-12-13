@@ -66,3 +66,5 @@ python scripts/verify_detector_stack.py
 - **UAVVaste real split (`conf=0.55`)**: PT (`8.4.211`) achieves `P 0.958 / R 0.499` vs shipped ONNX (`8.3.250` export) `P 0.970 / R 0.452` — expect roughly `0.05` lower recall on ONNX than PT at `conf=0.55`.
 - **`8.4.211` ONNX re-export tested and rejected**: raw scores on the same frames dropped sharply (`0.836 -> 0.106` on the parity image; `uavvaste_1` third box `0.367 -> 0.214`), and sim empty-scene shadow hits jumped to `75/100 >= 0.55` (vs `0/100` on the `8.3.250` export). Our `(1, 300, 6)` decode path in `DroneOS/perception/detector.py` was verified and found correct.
 - **Shipped Pi model**: remains the `8.3.250` ONNX export (`models/garbage.onnx`).
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

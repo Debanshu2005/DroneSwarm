@@ -105,3 +105,4 @@ When contributing code to this repository, keep these three essential rules in m
 3. **Safety Interlocks:**
    - Never bypass Pixhawk's native pre-arm or safety checks in `PX4Adapter`. DroneOS is an intelligence layer, not a replacement for autopilot safety authority.
 
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

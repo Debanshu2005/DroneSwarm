@@ -155,3 +155,4 @@ class DetectionMessage(BaseMessage):
 - **Peer Behavior**: Peers silently ignore incoming `DetectionMessage` packets unless subscribed.
 - **Mobile GCS Handling**: Mobile `DroneContext` merges detections into a local reactive store (`PhoneOS_Garbage`), associating multi-drone observations within 2.0 m and displaying confidence-tinted markers on `MapView`.
 
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

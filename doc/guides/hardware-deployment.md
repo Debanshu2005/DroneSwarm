@@ -165,3 +165,5 @@ sudo systemctl stop phoneos-drone1 phoneos-relay phoneos-gfs
 5. **Takeoff & Assembly:**
    - Issue Takeoff command. Aircraft will climb vertically to `takeoff_altitude` (10m) and hold position.
    - Select desired formation (`V`, `DIAMOND`, etc.) with minimum spacing $\ge 12\text{ m}$.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

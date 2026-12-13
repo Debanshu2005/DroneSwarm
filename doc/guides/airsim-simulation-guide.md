@@ -138,3 +138,4 @@ powershell -ExecutionPolicy Bypass -File sim/stop_sim.ps1
 ```
 This guarantees that no zombie process locks ports for the next run.
 
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

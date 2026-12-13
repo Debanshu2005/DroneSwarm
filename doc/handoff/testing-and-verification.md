@@ -109,3 +109,5 @@ Before submitting any pull request or merging a feature branch:
 2. Regression tests pass across `DroneOS1`, `DroneOS2`, and `DroneOS3`.
 3. Zero illegal `from DroneOS.` imports exist inside `DroneOS1`, `DroneOS2`, or `DroneOS3`.
 4. Working tree is clean (`git status`).
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

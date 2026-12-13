@@ -110,3 +110,5 @@ The system's behavior is parameterized by the `DRONEOS_PROFILE` environment vari
 | **`test`** | Automated Regression / Integration Tests | AirSim / Mock | Active + Armed (`flight.test.yaml`) | Enabled |
 
 When `DRONEOS_PROFILE` is set, `resolve_flight_config()` dynamically merges `configs/flight.<profile>.yaml` on top of `configs/flight.yaml`, ensuring clean separation between test, simulation, and flight profiles.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

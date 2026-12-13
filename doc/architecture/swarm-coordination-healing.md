@@ -130,3 +130,5 @@ Every candidate assignment is evaluated against physical safety constraints befo
    - Re-slot cooldown: `reslot_cooldown_s` (5.0 s).
    - Session cap: `max_heals_per_session` (3 heals max per battery cycle to prevent oscillation).
    - Settle gate tracks formation type, spacing, and slot assignments, preventing premature heals during active transit.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

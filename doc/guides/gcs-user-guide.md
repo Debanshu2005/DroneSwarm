@@ -109,3 +109,5 @@ Before outdoor flight, ensure sensors are properly calibrated using **Sensor Cal
    - Slowly rotate aircraft $360^\circ$ through all three spatial axes away from large metallic structures.
 3. **Gyro Calibration:**
    - Ensure the drone is completely stationary, click **Calibrate Gyro**. Takes $\sim 5$ seconds.
+
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

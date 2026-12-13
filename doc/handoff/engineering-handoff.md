@@ -84,3 +84,4 @@ Any engineer modifying or maintaining this codebase must adhere to the following
 2. **Dynamic Spline / Bezier Transitions:** Current formation transitions use linear velocity interpolation. Replacing these with polynomial minimum-snap trajectories will reduce aerodynamic drag and battery consumption during shape reshapes.
 3. **Decentralized Multi-Hop Mesh:** Extending peer UDP communication to support ad-hoc mesh routing (e.g. BATMAN-adv) for swarms operating over long distances or around terrain obstructions.
 
+<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->
