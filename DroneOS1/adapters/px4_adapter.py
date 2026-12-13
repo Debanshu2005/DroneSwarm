@@ -1,4 +1,5 @@
 import asyncio
+import math
 from typing import Optional, Tuple
 from DroneOS1.core.interfaces import IFlightController
 from DroneOS1.shared.config.models import FlightConfig
@@ -157,6 +158,7 @@ class PX4FlightController(IFlightController):
         await safe_set_rate('set_rate_battery', 1.0)
         await safe_set_rate('set_rate_attitude_euler', 5.0)
         await safe_set_rate('set_rate_altitude', 5.0)
+        await safe_set_rate('set_rate_raw_gps', 2.0)
         logger.info("MAVLink telemetry rate initialization completed.")
         
         # Start background telemetry subscriptions
@@ -170,8 +172,9 @@ class PX4FlightController(IFlightController):
         t8 = asyncio.create_task(self._subscribe_health())
         t9 = asyncio.create_task(self._subscribe_status_text())
         t10 = asyncio.create_task(self._subscribe_altitude())
+        t11 = asyncio.create_task(self._subscribe_raw_gps())
 
-        self._active_tasks.update([t1, t2, t3, t4, t5, t6, t7, t8, t9, t10])
+        self._active_tasks.update([t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11])
         
         return True
 
@@ -708,10 +711,41 @@ class PX4FlightController(IFlightController):
                     self._mark_telemetry_fresh()
                     self._gps_info_received = True
                     self._telemetry.gps_valid = gps_info.fix_type.name in ["FIX_2D", "FIX_3D", "FIX_DGPS", "RTK_FLOAT", "RTK_FIXED"]
+                    num_sat = getattr(gps_info, "num_satellites", None)
+                    if isinstance(num_sat, int) and not isinstance(num_sat, bool) and num_sat >= 0:
+                        self._telemetry.satellites = num_sat
+                    else:
+                        self._telemetry.satellites = None
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 logger.error(f"PX4 gps_info subscription failed: {e}")
+                self._connected = False
+                await asyncio.sleep(2.0)
+
+    async def _subscribe_raw_gps(self):
+        if not hasattr(self.client.telemetry, "raw_gps"):
+            return
+        while self._connected:
+            try:
+                async for raw_gps in self.client.telemetry.raw_gps():
+                    self._mark_telemetry_fresh()
+                    hdop = getattr(raw_gps, "hdop", None)
+                    if hdop is not None:
+                        try:
+                            hdop_val = float(hdop)
+                        except (TypeError, ValueError):
+                            hdop_val = None
+                        if hdop_val is not None and math.isfinite(hdop_val) and hdop_val > 0.0:
+                            self._telemetry.hdop = hdop_val
+                        else:
+                            self._telemetry.hdop = None
+                    else:
+                        self._telemetry.hdop = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"PX4 raw_gps subscription failed: {e}")
                 self._connected = False
                 await asyncio.sleep(2.0)
 

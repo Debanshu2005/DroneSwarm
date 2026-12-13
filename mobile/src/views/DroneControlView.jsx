@@ -7,10 +7,13 @@ import {
   Plus, Minus, Settings, X, LocateFixed, Radar, Crosshair, Trash2
 } from 'lucide-react';
 import GarbageLayer from '../components/GarbageLayer';
-import CameraStill from '../components/CameraStill';
-import DroneCameraPopup from '../components/DroneCameraPopup';
+import MapFollowController from '../components/MapFollowController';
+import MarkerDetailsSheet from '../components/MarkerDetailsSheet';
+import LivePreviewWindow from '../components/LivePreviewWindow';
+import { getDroneIcon } from '../utils/mapIcons';
+import { MAP_MAX_ZOOM, TILE_SOURCES } from '../utils/mapFollow';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { MapContainer, TileLayer, Marker, Polyline, CircleMarker, Popup, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Polyline, CircleMarker, Popup } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
 
@@ -34,47 +37,7 @@ try {
 }
 
 
-const createDroneIcon = (color, heading, isArmed) => {
-  const rotation = heading != null && !isNaN(heading) ? `transform: rotate(${heading}deg);` : '';
-  const spinStyle = isArmed ? `<style>
-    @keyframes prop-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
-    .spin { animation: prop-spin 0.2s linear infinite; }
-  </style>` : '';
-  const svg = `<svg width="32" height="32" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="${rotation} transform-origin: center;">
-      ${spinStyle}
-      <circle cx="12" cy="12" r="3" fill="${color}" stroke="white" stroke-width="1.5"/>
-      <line x1="7" y1="7" x2="17" y2="17" stroke="${color}" stroke-width="2" stroke-linecap="round"/>
-      <line x1="7" y1="17" x2="17" y2="7" stroke="${color}" stroke-width="2" stroke-linecap="round"/>
-      <g style="transform-origin: 7px 7px;" class="${isArmed ? 'spin' : ''}">
-         <circle cx="7" cy="7" r="2.5" fill="none" stroke="${color}" stroke-width="0.5"/>
-         <line x1="4.5" y1="7" x2="9.5" y2="7" stroke="${color}" stroke-width="1.5"/>
-      </g>
-      <g style="transform-origin: 17px 7px;" class="${isArmed ? 'spin' : ''}">
-         <circle cx="17" cy="7" r="2.5" fill="none" stroke="${color}" stroke-width="0.5"/>
-         <line x1="14.5" y1="7" x2="19.5" y2="7" stroke="${color}" stroke-width="1.5"/>
-      </g>
-      <g style="transform-origin: 7px 17px;" class="${isArmed ? 'spin' : ''}">
-         <circle cx="7" cy="17" r="2.5" fill="none" stroke="${color}" stroke-width="0.5"/>
-         <line x1="4.5" y1="17" x2="9.5" y2="17" stroke="${color}" stroke-width="1.5"/>
-      </g>
-      <g style="transform-origin: 17px 17px;" class="${isArmed ? 'spin' : ''}">
-         <circle cx="17" cy="17" r="2.5" fill="none" stroke="${color}" stroke-width="0.5"/>
-         <line x1="14.5" y1="17" x2="19.5" y2="17" stroke="${color}" stroke-width="1.5"/>
-      </g>
-      <polygon points="12,2 14,6 10,6" fill="white" />
-    </svg>`;
-  return L.divIcon({ html: svg, className: 'custom-drone-icon', iconSize: [32, 32], iconAnchor: [16, 16], popupAnchor: [0, -16] });
-};
-
-function RecenterAutomatically({ center }) {
-  const map = useMap();
-  useEffect(() => {
-    if (center) {
-      map.setView(center, map.getZoom(), { animate: true });
-    }
-  }, [center, map]);
-  return null;
-}
+// Drone icons are cached in utils/mapIcons.js and map follow is in components/MapFollowController.jsx
 
 export default function DroneControlView({ setView }) {
   const {
@@ -84,17 +47,15 @@ export default function DroneControlView({ setView }) {
   } = useDroneContext();
 
   const [mapStyle, setMapStyle] = useState('satellite');
-  const [cameraPanelOpen, setCameraPanelOpen] = useState(false);
   const [centerMode, setCenterMode] = useState('DRONE');
-  const [centerTarget, setCenterTarget] = useState(null);
+  const [followPaused, setFollowPaused] = useState(false);
+  const [recenterNonce, setRecenterNonce] = useState(0);
+  const [selectedMarker, setSelectedMarker] = useState(null);
+  const [livePreviewOpen, setLivePreviewOpen] = useState(false);
   const [showConfirmed, setShowConfirmed] = useState(true);
   const [showProvisional, setShowProvisional] = useState(true);
   
-  const tiles = {
-     street: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-     satellite: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-     terrain: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Terrain_Base/MapServer/tile/{z}/{y}/{x}'
-  };
+  const activeTile = TILE_SOURCES[mapStyle] || TILE_SOURCES.satellite;
 
   // Formation defaults
   const [formationType, setFormationType] = useState('V');
@@ -250,11 +211,18 @@ export default function DroneControlView({ setView }) {
         ? 'Requesting pilot GPS...'
         : location.error || 'Pilot GPS unavailable';
 
-  const handleCenter = () => {
-     if (mapCenter) {
-        setCenterTarget([...mapCenter]);
-        setTimeout(() => setCenterTarget(null), 100);
+  useEffect(() => {
+     if (!selectedMarker) return;
+     if (selectedMarker.kind === 'garbage' && !garbage?.[selectedMarker.id]) {
+        setSelectedMarker(null);
+     } else if (selectedMarker.kind === 'drone' && !drones?.[selectedMarker.id]) {
+        setSelectedMarker(null);
      }
+  }, [selectedMarker, garbage, drones]);
+
+  const handleCenter = () => {
+     setFollowPaused(false);
+     setRecenterNonce((n) => n + 1);
   };
 
   return (
@@ -267,9 +235,21 @@ export default function DroneControlView({ setView }) {
                 <div className="map-fallback-text">Flight controls remain fully active.</div>
             </div>
          }>
-             <MapContainer center={mapCenter} zoom={18} style={{ height: '100%', width: '100%' }} zoomControl={false}>
-            <TileLayer url={tiles[mapStyle]} attribution="" />
-            <RecenterAutomatically center={centerTarget || mapCenter} />
+             <MapContainer center={mapCenter} zoom={18} maxZoom={MAP_MAX_ZOOM} style={{ height: '100%', width: '100%' }} zoomControl={false}>
+            <TileLayer
+               key={mapStyle}
+               url={activeTile.url}
+               maxNativeZoom={activeTile.maxNativeZoom}
+               maxZoom={MAP_MAX_ZOOM}
+               attribution=""
+            />
+            <MapFollowController
+               center={mapCenter}
+               paused={followPaused}
+               isDetailsOpen={Boolean(selectedMarker)}
+               recenterNonce={recenterNonce}
+               onUserPause={() => setFollowPaused(true)}
+            />
             
             {droneIds.map(id => {
                const d = drones[id];
@@ -278,15 +258,17 @@ export default function DroneControlView({ setView }) {
                
                const isTargeted = targetMode === 'ALL' || targetDroneId === id;
                const color = isTargeted ? '#10B981' : '#3B82F6';
-               const icon = createDroneIcon(color, t.heading, t.armed_state === 'ARMED');
+               const icon = getDroneIcon(color, t.heading, t.armed_state === 'ARMED', L.divIcon);
                
                return (
                   <React.Fragment key={id}>
-                     <Marker position={[t.latitude, t.longitude]} icon={icon}>
-                        <DroneCameraPopup manager={wsManager} droneId={id}>
-                           <div style={{color: '#000', fontWeight: 'bold'}}>{id}</div>
-                        </DroneCameraPopup>
-                     </Marker>
+                     <Marker
+                        position={[t.latitude, t.longitude]}
+                        icon={icon}
+                        eventHandlers={{
+                           click: () => setSelectedMarker({ kind: 'drone', id }),
+                        }}
+                     />
                      {d.path && d.path.length > 1 && (
                         <Polyline 
                            positions={d.path} 
@@ -315,8 +297,7 @@ export default function DroneControlView({ setView }) {
                garbage={garbage}
                showConfirmed={showConfirmed}
                showProvisional={showProvisional}
-               onDismiss={dismissGarbage}
-               cameraManager={wsManager}
+               onSelectGarbage={(garbageId) => setSelectedMarker({ kind: 'garbage', id: garbageId })}
             />
          </MapContainer>
          </ErrorBoundary>
@@ -350,7 +331,14 @@ export default function DroneControlView({ setView }) {
                  
                  <div className="hud-target-selector">
                     <span>CENTER:</span>
-                    <select value={centerMode} onChange={(e) => setCenterMode(e.target.value)}>
+                    <select
+                       value={centerMode}
+                       onChange={(e) => {
+                          setCenterMode(e.target.value);
+                          setFollowPaused(false);
+                          setRecenterNonce((n) => n + 1);
+                       }}
+                    >
                        <option value="DRONE">DRONE</option>
                        <option value="PILOT">PILOT</option>
                        <option value="GARBAGE">GARBAGE ({garbageList.length})</option>
@@ -361,8 +349,12 @@ export default function DroneControlView({ setView }) {
                     <LocateFixed size={14}/> PILOT GPS
                  </button>
 
-                 <button className="hud-btn" onClick={handleCenter}>
-                    <Crosshair size={14}/> RECENTER
+                 <button
+                    className={`hud-btn ${followPaused ? 'follow-paused' : ''}`}
+                    onClick={handleCenter}
+                    title={followPaused ? 'Auto-follow paused (tap to recenter)' : 'Recenter map'}
+                 >
+                    <Crosshair size={14}/> {followPaused ? 'RECENTER (PAUSED)' : 'RECENTER'}
                  </button>
 
                  <button
@@ -464,7 +456,17 @@ export default function DroneControlView({ setView }) {
             <div className="telemetry-card">
                <div className="t-header"><Compass size={12}/> GPS</div>
                <div className={`t-main ${isGpsValid ? 'good' : 'danger'}`}>{isGpsValid ? 'FIX' : 'NO FIX'}</div>
-               <div className="t-sub">{tel.satellites || 0} Sat</div>
+               {(() => {
+                  const hdopVal = typeof tel.hdop === 'number' && Number.isFinite(tel.hdop) && tel.hdop > 0 ? tel.hdop : null;
+                  const hdopText = hdopVal != null ? `HDOP ${hdopVal.toFixed(1)}` : 'HDOP --';
+                  const satText = tel.satellites != null && Number.isFinite(tel.satellites) ? `${tel.satellites} Sat` : '-- Sat';
+                  const hdopClass = hdopVal == null ? '' : (hdopVal <= 1.5 ? 'good' : (hdopVal <= 2.5 ? 'warning' : 'danger'));
+                  return (
+                     <div className="t-sub gps-sub">
+                        <span className={hdopClass}>{hdopText}</span> · <span>{satText}</span>
+                     </div>
+                  );
+               })()}
             </div>
             <div className="telemetry-card">
                <div className="t-header"><Navigation size={12}/> HOME</div>
@@ -501,12 +503,6 @@ export default function DroneControlView({ setView }) {
          <div className="hud-middle">
             {/* LEFT COLUMN */}
             <div className="hud-left">
-               {activeId && (
-                  <details className="control-panel" onToggle={event => setCameraPanelOpen(event.currentTarget.open)}>
-                     <summary className="panel-header">CAMERA · {activeId}</summary>
-                     {cameraPanelOpen && <CameraStill key={activeId} manager={wsManager} droneId={activeId} />}
-                  </details>
-               )}
                <div className="control-panel">
                   <div className="panel-header">FLIGHT MODE</div>
                   <div className="mode-toggle">
@@ -604,8 +600,16 @@ export default function DroneControlView({ setView }) {
                )}
             </div>
             
-            {/* CENTER EMPTY AREA FOR MAP */}
-            <div className="hud-center"></div>
+            {/* CENTER EMPTY AREA FOR MAP + LIVE PREVIEW */}
+            <div className="hud-center">
+               <LivePreviewWindow
+                  manager={wsManager}
+                  droneId={activeId}
+                  open={livePreviewOpen}
+                  onOpen={() => setLivePreviewOpen(true)}
+                  onClose={() => setLivePreviewOpen(false)}
+               />
+            </div>
             
             {/* RIGHT COLUMN - Hidden in INDOOR mode */}
             {!indoorMode && (
@@ -763,6 +767,21 @@ export default function DroneControlView({ setView }) {
          })}
       </div>
 
+      <MarkerDetailsSheet
+         selectedMarker={selectedMarker}
+         drones={drones}
+         garbage={garbage}
+         wsManager={wsManager}
+         onClose={() => setSelectedMarker(null)}
+         onDismissGarbage={dismissGarbage}
+         flightControlMode
+         onShowInLiveWindow={(droneId) => {
+            selectOnly(droneId);
+            setLivePreviewOpen(true);
+            setSelectedMarker(null);
+         }}
+      />
+
       {/* CONFIRMATION MODAL */}
       {showConfirmModal && (
          <div className="modal-overlay">
@@ -846,6 +865,11 @@ export default function DroneControlView({ setView }) {
            border-color: var(--primary);
            color: var(--primary);
         }
+        .hud-btn.follow-paused {
+           border-color: var(--warning);
+           color: var(--warning);
+           background: rgba(255, 191, 61, 0.14);
+        }
         .hud-btn.garbage-btn.has-garbage {
            border-color: rgba(239, 68, 68, 0.6);
            color: #ef4444;
@@ -894,6 +918,10 @@ export default function DroneControlView({ setView }) {
         .t-main.good { color: var(--success); }
         .t-main.danger { color: var(--danger); }
         .t-sub { font-size: 9px; color: var(--text-muted); line-height: 1; }
+        .t-sub.gps-sub { white-space: nowrap; font-size: 8.5px; }
+        .t-sub .good { color: var(--success); font-weight: 700; }
+        .t-sub .warning { color: var(--warning); font-weight: 700; }
+        .t-sub .danger { color: var(--danger); font-weight: 700; }
 
         /* Estop Warning */
         .estop-warning {
@@ -924,7 +952,15 @@ export default function DroneControlView({ setView }) {
         }
         .hud-left::-webkit-scrollbar { display: none; }
         .hud-left > * { pointer-events: auto; }
-        .hud-center { flex: 1; }
+        .hud-center {
+           flex: 1;
+           min-width: 0;
+           display: flex;
+           flex-direction: column;
+           justify-content: flex-end;
+           align-items: flex-start;
+           pointer-events: none;
+        }
         .hud-spacer { flex: 1; min-height: 12px; }
         
         .hud-right {

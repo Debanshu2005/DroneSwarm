@@ -68,6 +68,8 @@ class HeartbeatMessage(BaseMessage):
 class TelemetryData(BaseModel):
     timestamp: Optional[float] = None
     gps_valid: Optional[bool] = None
+    satellites: Optional[int] = None
+    hdop: Optional[float] = None
     battery_level: Optional[float] = None
     voltage: Optional[float] = None
     altitude: Optional[float] = None

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { requestCameraPhoto, startCameraPreview } from '../utils/cameraPhotos';
 import './CameraStill.css';
 
-export default function CameraStill({ manager, droneId, trackId = null }) {
+export default function CameraStill({ manager, droneId, trackId = null, allowPreview = true }) {
   const [photo, setPhoto] = useState(null);
   const [status, setStatus] = useState('idle');
   const [streaming, setStreaming] = useState(false);
@@ -82,7 +82,7 @@ export default function CameraStill({ manager, droneId, trackId = null }) {
             {trackId ? 'Retry photo' : 'Refresh camera'}
           </button>
         )}
-        {!trackId && (
+        {!trackId && allowPreview && (
           <button type="button" className="camera-still-button" onClick={togglePreview}>
             {streaming ? 'Stop preview' : 'Start preview'}
           </button>

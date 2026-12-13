@@ -562,6 +562,23 @@ class AirSimFlightController(IFlightController):
                     state = await asyncio.to_thread(self._telem_client.getMultirotorState, self.vehicle_name)
                 
                 self._last_ok = time.time()
+
+                # AirSim exposes gnss.eph as a simulated horizontal uncertainty figure, not a real satellite HDOP.
+                hdop_val = None
+                try:
+                    async with self._telem_lock:
+                        gps_data = await asyncio.to_thread(self._telem_client.getGpsData, "", self.vehicle_name)
+                    eph = getattr(getattr(gps_data, "gnss", None), "eph", None)
+                    if eph is not None:
+                        eph_float = float(eph)
+                        if math.isfinite(eph_float) and eph_float > 0.0:
+                            hdop_val = eph_float
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    hdop_val = None
+                self._telemetry.hdop = hdop_val
+                self._telemetry.satellites = None
                 
                 self._telemetry.timestamp = time.time()
                 self._telemetry.latitude = state.gps_location.latitude
