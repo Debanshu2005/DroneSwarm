@@ -16,6 +16,10 @@
   <img src="banner.jpg?v=2" alt="PhoneOS Swarm Preview" width="700" />
 </p>
 
+<p align="center">
+  <sub>Built by <a href="https://github.com/Debanshu2005">Debanshu Sarkar (@Debanshu2005)</a></sub>
+</p>
+
 ## Mobile App Simulation
 
 https://github.com/user-attachments/assets/426d9305-4a38-4753-a019-aa2a98f3f77d
@@ -359,4 +363,5 @@ Swarm logic and adapter unit tests can be found in the `/tests/` directories.
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ## 27. Author / Repository
+Author: **Debanshu Sarkar** ([@Debanshu2005](https://github.com/Debanshu2005))  
 Repository: [https://github.com/Debanshu2005/DroneSwarm](https://github.com/Debanshu2005/DroneSwarm)
