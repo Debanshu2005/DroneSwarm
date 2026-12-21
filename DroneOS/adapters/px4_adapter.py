@@ -50,8 +50,12 @@ class PX4FlightController(IFlightController):
         self._fc_target_system: Optional[int] = None
         self._fc_target_component: Optional[int] = None
         self._autopilot_type: Optional[str] = None
+        self._fc_vehicle_type: Optional[int] = None
         self._fc_custom_mode: Optional[int] = None
         self._fc_heartbeat_ts = 0.0
+        self._fc_identity_ambiguous = False
+
+    _ARDUPILOT_COPTER_MAV_TYPES = frozenset({2, 3, 4, 13, 14, 15, 29})
 
     @staticmethod
     def _is_fresh(ts: float, max_age_s: float = 3.0) -> bool:
@@ -67,9 +71,23 @@ class PX4FlightController(IFlightController):
         self._fc_target_system = None
         self._fc_target_component = None
         self._autopilot_type = None
+        self._fc_vehicle_type = None
         self._fc_custom_mode = None
         self._fc_heartbeat_ts = 0.0
+        self._fc_identity_ambiguous = False
         self._telemetry = self._empty_telemetry()
+
+    def _get_explicit_target_mavlink_ids(self) -> Optional[Tuple[int, int]]:
+        cfg_sys = getattr(self.config, "mavlink_target_system", None)
+        cfg_comp = getattr(self.config, "mavlink_target_component", None)
+        if isinstance(cfg_sys, int) and not isinstance(cfg_sys, bool) and 1 <= cfg_sys <= 255:
+            comp = (
+                cfg_comp
+                if isinstance(cfg_comp, int) and not isinstance(cfg_comp, bool) and 1 <= cfg_comp <= 255
+                else 1
+            )
+            return (cfg_sys, comp)
+        return None
 
     def _get_sender_mavlink_ids(self) -> Tuple[int, int]:
         client_sysid = getattr(self.client, "_sysid", None) if self.client is not None else None
@@ -90,24 +108,52 @@ class PX4FlightController(IFlightController):
         return (sysid, compid)
 
     def _resolve_target_mavlink_ids(self) -> Tuple[int, int]:
+        explicit = self._get_explicit_target_mavlink_ids()
+        if explicit is not None:
+            return explicit
+
+        if self._fc_identity_ambiguous:
+            raise RuntimeError(
+                "Cannot send mode-only GUIDED command: multiple autopilot heartbeats observed on the MAVLink link; "
+                "configure mavlink_target_system and mavlink_target_component explicitly."
+            )
+
         if (
             isinstance(self._fc_target_system, int) and 1 <= self._fc_target_system <= 255
             and isinstance(self._fc_target_component, int) and 1 <= self._fc_target_component <= 255
         ):
             return (self._fc_target_system, self._fc_target_component)
 
-        cfg_sys = getattr(self.config, "mavlink_target_system", None)
-        cfg_comp = getattr(self.config, "mavlink_target_component", None)
-        if (
-            isinstance(cfg_sys, int) and not isinstance(cfg_sys, bool) and 1 <= cfg_sys <= 255
-            and isinstance(cfg_comp, int) and not isinstance(cfg_comp, bool) and 1 <= cfg_comp <= 255
-        ):
-            return (cfg_sys, cfg_comp)
-
         raise RuntimeError(
             "Cannot send mode-only GUIDED command: target autopilot MAVLink system/component ID is unknown "
             "(no FC HEARTBEAT observed and no mavlink_target_system/mavlink_target_component configured)."
         )
+
+    def _validate_arducopter_guided_target(self) -> Tuple[int, int]:
+        target_sysid, target_compid = self._resolve_target_mavlink_ids()
+        if (
+            self._fc_target_system != target_sysid
+            or self._fc_target_component != target_compid
+            or not self._is_fresh(self._fc_heartbeat_ts)
+        ):
+            raise RuntimeError(
+                f"Cannot send ArduCopter GUIDED command: target FC ({target_sysid}/{target_compid}) HEARTBEAT is missing or stale."
+            )
+        if self._autopilot_type == "PX4":
+            raise RuntimeError(
+                "GUIDED is an ArduCopter mode and cannot be sent to a PX4 autopilot; use OFFBOARD for PX4."
+            )
+        if self._autopilot_type != "ARDUPILOT":
+            raise RuntimeError(
+                "Cannot send ArduCopter GUIDED command: autopilot firmware is unknown "
+                "(verified ArduCopter HEARTBEAT required)."
+            )
+        if self._fc_vehicle_type not in self._ARDUPILOT_COPTER_MAV_TYPES:
+            raise RuntimeError(
+                f"Cannot send ArduCopter GUIDED command: unsupported or unknown ArduPilot vehicle type={self._fc_vehicle_type} "
+                "(ArduCopter MAV_TYPE required)."
+            )
+        return (target_sysid, target_compid)
 
     async def connect(self) -> bool:
         self._reset_session_state()
@@ -705,20 +751,9 @@ class PX4FlightController(IFlightController):
                     "No mission-start integration exists in set_mode() currently."
                 )
             elif mode_upper == "GUIDED":
-                cur_t = await self.get_telemetry()
-                cur_mode = (cur_t.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
                 self._stop_mode_keepalive()
-                # On ArduCopter, MAVSDK telemetry.FlightMode maps GUIDED to OFFBOARD.
-                already_guided_mode = (
-                    (cur_mode == "GUIDED" or (cur_mode == "OFFBOARD" and self._autopilot_type != "PX4"))
-                    and self._is_fresh(self._flight_mode_ts)
-                )
-                already_guided_hb = (
-                    self._autopilot_type == "ARDUPILOT"
-                    and self._fc_custom_mode == 4
-                    and self._is_fresh(self._fc_heartbeat_ts)
-                )
-                if already_guided_mode or already_guided_hb:
+                target_sysid, target_compid = self._validate_arducopter_guided_target()
+                if self._fc_custom_mode == 4 and self._is_fresh(self._fc_heartbeat_ts):
                     await self._stop_offboard_strict()
                     return True
                 mavlink_direct = getattr(self.client, "mavlink_direct", None)
@@ -728,9 +763,10 @@ class PX4FlightController(IFlightController):
                         "GUIDED mode-only switch is unavailable for the installed MAVSDK Python/server pair: "
                         "mavlink_direct.send_message is not available (refusing to start an Offboard velocity stream for ArduCopter GUIDED)."
                     )
-                target_sysid, target_compid = self._resolve_target_mavlink_ids()
-                sender_sysid, sender_compid = self._get_sender_mavlink_ids()
                 await self._stop_offboard_strict()
+                # Recheck target, firmware, and vehicle type after awaited setup steps and before dispatch.
+                target_sysid, target_compid = self._validate_arducopter_guided_target()
+                sender_sysid, sender_compid = self._get_sender_mavlink_ids()
                 request_ts = time.monotonic()
                 msg = MavlinkMessage(
                     message_name="COMMAND_LONG",
@@ -756,7 +792,7 @@ class PX4FlightController(IFlightController):
                     raise RuntimeError(
                         f"GUIDED mode-only switch failed via mavlink_direct: {send_err}"
                     ) from send_err
-                expected_modes = {"GUIDED"} if self._autopilot_type == "PX4" else {"GUIDED", "OFFBOARD"}
+                expected_modes = {"GUIDED"}
             elif mode_upper == "OFFBOARD":
                 # PX4 OFFBOARD requires setpoint priming before starting offboard mode.
                 self._stop_mode_keepalive()
@@ -772,7 +808,7 @@ class PX4FlightController(IFlightController):
                 # does NOT expose set_custom_mode. We cannot fake it.
                 raise RuntimeError(f"Mode {mode} is not supported by the current flight-control interface.")
             
-            # Verify mode change via fresh post-request telemetry (or fresh post-request ArduCopter heartbeat)
+            # Verify mode change via bound post-request HEARTBEAT (for ArduCopter GUIDED) or fresh telemetry
             last_seen_mode = None
             last_status_text = None
             for _ in range(30):
@@ -780,18 +816,24 @@ class PX4FlightController(IFlightController):
                 t = await self.get_telemetry()
                 last_seen_mode = t.flight_mode
                 last_status_text = getattr(t, "status_text", None)
-                telemetry_mode = (t.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
-                mode_fresh = self._is_fresh(self._flight_mode_ts) and self._flight_mode_ts > request_ts
-                if telemetry_mode and telemetry_mode in expected_modes and mode_fresh:
-                    return True
-                if (
-                    mode_upper == "GUIDED"
-                    and self._autopilot_type == "ARDUPILOT"
-                    and self._fc_custom_mode == 4
-                    and self._is_fresh(self._fc_heartbeat_ts)
-                    and self._fc_heartbeat_ts > request_ts
-                ):
-                    return True
+                if mode_upper == "GUIDED":
+                    ambiguous = self._get_explicit_target_mavlink_ids() is None and self._fc_identity_ambiguous
+                    if (
+                        not ambiguous
+                        and self._fc_target_system == target_sysid
+                        and self._fc_target_component == target_compid
+                        and self._autopilot_type == "ARDUPILOT"
+                        and self._fc_vehicle_type in self._ARDUPILOT_COPTER_MAV_TYPES
+                        and self._fc_custom_mode == 4
+                        and self._is_fresh(self._fc_heartbeat_ts)
+                        and self._fc_heartbeat_ts > request_ts
+                    ):
+                        return True
+                else:
+                    telemetry_mode = (t.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
+                    mode_fresh = self._is_fresh(self._flight_mode_ts) and self._flight_mode_ts > request_ts
+                    if telemetry_mode and telemetry_mode in expected_modes and mode_fresh:
+                        return True
                     
             raise RuntimeError(
                 f"Mode command for {mode} was not confirmed by telemetry within 3 seconds. "
@@ -973,16 +1015,32 @@ class PX4FlightController(IFlightController):
                     # Ignore GCS (type=6) or invalid autopilot (autopilot=8) heartbeats
                     if fields.get("type") == 6 or fields.get("autopilot") == 8:
                         continue
-                    self._fc_target_system = int(sysid)
-                    self._fc_target_component = int(compid)
+                    sys_int = int(sysid)
+                    comp_int = int(compid)
+                    explicit = self._get_explicit_target_mavlink_ids()
+                    if explicit is not None:
+                        if (sys_int, comp_int) != explicit:
+                            continue
+                        self._fc_target_system = sys_int
+                        self._fc_target_component = comp_int
+                    else:
+                        if self._fc_target_system is None:
+                            self._fc_target_system = sys_int
+                            self._fc_target_component = comp_int
+                        elif (sys_int, comp_int) != (self._fc_target_system, self._fc_target_component):
+                            self._fc_identity_ambiguous = True
+                            continue
                     autopilot = fields.get("autopilot")
                     if autopilot == 3:
                         self._autopilot_type = "ARDUPILOT"
                     elif autopilot == 12:
                         self._autopilot_type = "PX4"
+                    else:
+                        self._autopilot_type = None
+                    veh_type = fields.get("type")
+                    self._fc_vehicle_type = veh_type if isinstance(veh_type, int) and not isinstance(veh_type, bool) else None
                     custom_mode = fields.get("custom_mode")
-                    if isinstance(custom_mode, int) and not isinstance(custom_mode, bool):
-                        self._fc_custom_mode = custom_mode
+                    self._fc_custom_mode = custom_mode if isinstance(custom_mode, int) and not isinstance(custom_mode, bool) else None
                     self._fc_heartbeat_ts = time.monotonic()
             except asyncio.CancelledError:
                 raise
