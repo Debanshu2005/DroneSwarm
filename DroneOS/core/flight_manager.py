@@ -3,6 +3,7 @@ from DroneOS.shared.utils.logger import setup_logger
 from DroneOS.core.intents import FlightIntent, IntentSource, IntentAction
 from DroneOS.core.flight_state import FlightStateStore
 from typing import Dict, Any
+import math
 import time
 
 logger = setup_logger("FlightManager")
@@ -43,6 +44,10 @@ class FlightManager:
                 altitude = float(params["altitude_m"])
             except (ValueError, TypeError):
                 return False
+        max_alt = float(getattr(self.fc.config, "max_altitude", 120.0)) if hasattr(self.fc, "config") else 120.0
+        if not math.isfinite(altitude) or altitude <= 0.0 or altitude > max_alt:
+            logger.warning("Takeoff rejected: invalid altitude=%s (max=%s)", altitude, max_alt)
+            return False
         intent_params = {"altitude": altitude}
         if params:
             intent_params.update({k: v for k, v in params.items() if k.startswith("_")})
@@ -112,6 +117,13 @@ class FlightManager:
         self.state_store.clear_intent(IntentSource.FORMATION)
         self.state_store.clear_intent(IntentSource.MISSION)
         self.state_store.smart_rtl_active = False
+        intent_params = {k: v for k, v in (params or {}).items() if k.startswith("_")}
+        self.state_store.submit_intent(
+            FlightIntent(IntentSource.MANUAL, IntentAction.STOP, ttl_seconds=2.0, params=intent_params)
+        )
+        stop_fn = getattr(self.fc, "stop_movement", None)
+        if callable(stop_fn):
+            return bool(await stop_fn())
         return True
 
     async def move(self, params: Dict[str, Any]) -> bool:
@@ -163,6 +175,11 @@ class FlightManager:
         mode = params.get("mode")
         if not mode:
             return False
+        mode_upper = str(mode).upper().replace("-", "_").replace(" ", "_")
+        if mode_upper == "LAND":
+            return await self.land(params)
+        if mode_upper in ("RTL", "RETURN", "RETURN_TO_LAUNCH"):
+            return await self.rtl(params)
         return await self.fc.set_mode(mode)
 
     async def formation_update(self, params: Dict[str, Any]) -> bool:

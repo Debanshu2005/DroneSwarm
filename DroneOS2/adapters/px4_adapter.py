@@ -1,5 +1,7 @@
 import asyncio
+import json
 import math
+import time
 from typing import Optional, Tuple
 from DroneOS2.core.interfaces import IFlightController
 from DroneOS2.shared.config.models import FlightConfig
@@ -17,6 +19,12 @@ except ImportError:
     VelocityBodyYawspeed = None
     VelocityNedYaw = None
 
+try:
+    from mavsdk.mavlink_direct import MavlinkMessage
+except ImportError:
+    MavlinkMessage = None
+    logger.warning("mavsdk.mavlink_direct not available; mode-only GUIDED transitions will be unavailable.")
+
 class PX4FlightController(IFlightController):
     """
     Implements IFlightController using MAVSDK for PX4 / Real Drone compatibility.
@@ -32,8 +40,77 @@ class PX4FlightController(IFlightController):
         self._active_tasks = set()
         self._mode_keepalive_task = None
         self._injections = {}  # Store active TEST_INJECT states
+        self.requires_async_takeoff_confirm = True
+        self._cmd_seq = 0
+        self._offboard_active = False
+        self._armed_ts = 0.0
+        self._flight_mode_ts = 0.0
+        self._landed_state_ts = 0.0
+        self._altitude_ts = 0.0
+        self._fc_target_system: Optional[int] = None
+        self._fc_target_component: Optional[int] = None
+        self._autopilot_type: Optional[str] = None
+        self._fc_custom_mode: Optional[int] = None
+        self._fc_heartbeat_ts = 0.0
+
+    @staticmethod
+    def _is_fresh(ts: float, max_age_s: float = 3.0) -> bool:
+        return ts > 0.0 and (time.monotonic() - ts) <= max_age_s
+
+    def _reset_session_state(self) -> None:
+        self._gps_info_received = False
+        self._offboard_active = False
+        self._armed_ts = 0.0
+        self._flight_mode_ts = 0.0
+        self._landed_state_ts = 0.0
+        self._altitude_ts = 0.0
+        self._fc_target_system = None
+        self._fc_target_component = None
+        self._autopilot_type = None
+        self._fc_custom_mode = None
+        self._fc_heartbeat_ts = 0.0
+        self._telemetry = self._empty_telemetry()
+
+    def _get_sender_mavlink_ids(self) -> Tuple[int, int]:
+        client_sysid = getattr(self.client, "_sysid", None) if self.client is not None else None
+        client_compid = getattr(self.client, "_compid", None) if self.client is not None else None
+        cfg_sysid = getattr(self.config, "mavsdk_sysid", None)
+        cfg_compid = getattr(self.config, "mavsdk_compid", None)
+
+        sysid = (
+            client_sysid
+            if isinstance(client_sysid, int) and not isinstance(client_sysid, bool) and 1 <= client_sysid <= 255
+            else (cfg_sysid if isinstance(cfg_sysid, int) and not isinstance(cfg_sysid, bool) and 1 <= cfg_sysid <= 255 else 245)
+        )
+        compid = (
+            client_compid
+            if isinstance(client_compid, int) and not isinstance(client_compid, bool) and 1 <= client_compid <= 255
+            else (cfg_compid if isinstance(cfg_compid, int) and not isinstance(cfg_compid, bool) and 1 <= cfg_compid <= 255 else 190)
+        )
+        return (sysid, compid)
+
+    def _resolve_target_mavlink_ids(self) -> Tuple[int, int]:
+        if (
+            isinstance(self._fc_target_system, int) and 1 <= self._fc_target_system <= 255
+            and isinstance(self._fc_target_component, int) and 1 <= self._fc_target_component <= 255
+        ):
+            return (self._fc_target_system, self._fc_target_component)
+
+        cfg_sys = getattr(self.config, "mavlink_target_system", None)
+        cfg_comp = getattr(self.config, "mavlink_target_component", None)
+        if (
+            isinstance(cfg_sys, int) and not isinstance(cfg_sys, bool) and 1 <= cfg_sys <= 255
+            and isinstance(cfg_comp, int) and not isinstance(cfg_comp, bool) and 1 <= cfg_comp <= 255
+        ):
+            return (cfg_sys, cfg_comp)
+
+        raise RuntimeError(
+            "Cannot send mode-only GUIDED command: target autopilot MAVLink system/component ID is unknown "
+            "(no FC HEARTBEAT observed and no mavlink_target_system/mavlink_target_component configured)."
+        )
 
     async def connect(self) -> bool:
+        self._reset_session_state()
         if not System:
             logger.error("Cannot connect to PX4: MAVSDK is not installed.")
             return False
@@ -119,7 +196,11 @@ class PX4FlightController(IFlightController):
             if kill_orphaned_mavsdk(conn_str):
                 await asyncio.sleep(2.0)
             # Recreate System to ensure it spawns a fresh mavsdk_server if it previously failed
-            self.client = System()
+            sender_sysid, sender_compid = self._get_sender_mavlink_ids()
+            try:
+                self.client = System(sysid=sender_sysid, compid=sender_compid)
+            except TypeError:
+                self.client = System()
 
             logger.info(f"PX4 CONNECTING to {conn_str} ({attempt}/{len(candidates)})")
             try:
@@ -177,17 +258,21 @@ class PX4FlightController(IFlightController):
         t9 = asyncio.create_task(self._subscribe_status_text())
         t10 = asyncio.create_task(self._subscribe_altitude())
         t11 = asyncio.create_task(self._subscribe_raw_gps())
+        t12 = asyncio.create_task(self._subscribe_landed_state())
+        t13 = asyncio.create_task(self._subscribe_heartbeat())
 
-        self._active_tasks.update([t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11])
+        self._active_tasks.update([t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13])
         
         return True
 
     async def disconnect(self) -> None:
         self._connected = False
+        self._cmd_seq += 1
         self._stop_mode_keepalive()
         for task in self._active_tasks:
             task.cancel()
         self._active_tasks.clear()
+        self._reset_session_state()
         
         if self.client:
             try:
@@ -209,15 +294,14 @@ class PX4FlightController(IFlightController):
             if "TIMEOUT" in str(e):
                 for _ in range(15):
                     t = await self.get_telemetry()
-                    if t.armed_state == "ARMED":
-                        logger.warning("MAVSDK timed out on ARM, but telemetry confirms ARMED (ArduPilot compatibility)")
+                    if t.armed_state == "ARMED" and self._is_fresh(self._armed_ts):
+                        logger.warning("MAVSDK timed out on ARM, but fresh telemetry confirms ARMED (ArduPilot compatibility)")
                         return True
                     await asyncio.sleep(0.1)
                 t = await self.get_telemetry()
-                if t.armed_state == "DISARMED":
-                    raise RuntimeError("Pixhawk did not arm: MAVSDK timed out while telemetry remained DISARMED")
-                logger.warning("MAVSDK timed out on ARM with armed_state unknown, assuming success (ArduPilot compatibility)")
-                return True
+                raise RuntimeError(
+                    f"Pixhawk did not arm: MAVSDK timed out without fresh ARMED telemetry (armed_state={t.armed_state}, fresh={self._is_fresh(self._armed_ts)})"
+                )
             if "ActionError" in str(type(e)):
                 raise RuntimeError(f"Pixhawk rejected ARM request: {e}; {self._arm_rejection_context()}")
             raise RuntimeError(f"PX4 Arm failed: {e}")
@@ -247,36 +331,79 @@ class PX4FlightController(IFlightController):
 
     async def disarm(self) -> bool:
         if not self._connected: return False
+        self._cmd_seq += 1
         try:
             await self.client.action.disarm()
             return True
         except Exception as e:
             if "TIMEOUT" in str(e):
-                return True
+                for _ in range(10):
+                    t = await self.get_telemetry()
+                    if t.armed_state == "DISARMED" and self._is_fresh(self._armed_ts):
+                        logger.warning("MAVSDK timed out on DISARM, but fresh telemetry confirms DISARMED")
+                        return True
+                    await asyncio.sleep(0.1)
+                logger.warning("MAVSDK timed out on DISARM without fresh DISARMED telemetry confirmation")
+                return False
             logger.exception(f"PX4 Disarm failed: {e}")
             return False
 
+    async def _is_offboard_running(self) -> Optional[bool]:
+        if self._offboard_active:
+            return True
+        offboard = getattr(self.client, "offboard", None)
+        is_active_fn = getattr(offboard, "is_active", None) if offboard is not None else None
+        if not callable(is_active_fn):
+            return None
+        try:
+            return bool(await asyncio.wait_for(is_active_fn(), timeout=0.5))
+        except Exception:
+            return None
+
+    async def _stop_offboard_strict(self) -> None:
+        running = await self._is_offboard_running()
+        if running is False:
+            self._offboard_active = False
+            return
+        offboard = getattr(self.client, "offboard", None)
+        stop_fn = getattr(offboard, "stop", None) if offboard is not None else None
+        if not callable(stop_fn):
+            raise RuntimeError("Cannot verify Offboard setpoint stream shutdown: offboard.stop() unavailable.")
+        try:
+            await asyncio.wait_for(stop_fn(), timeout=1.5)
+            self._offboard_active = False
+        except Exception as e:
+            raise RuntimeError(f"Failed to stop Offboard setpoint stream: {e}") from e
+
     async def takeoff(self, altitude: float = 10.0) -> bool:
         if not self._connected: return False
+        max_alt = float(getattr(self.config, "max_altitude", 120.0))
+        if not math.isfinite(altitude) or altitude <= 0.0 or altitude > max_alt:
+            raise ValueError(f"Invalid takeoff altitude: {altitude} (must be 0 < alt <= {max_alt})")
         self._stop_mode_keepalive()
+        seq = self._cmd_seq
         
         telemetry = await self.get_telemetry()
-        if telemetry.armed_state == "DISARMED":
-            raise RuntimeError("Cannot takeoff: vehicle is DISARMED.")
+        if not self._is_fresh(self._armed_ts):
+            raise RuntimeError("Cannot takeoff: armed_state telemetry is missing or stale.")
+        if telemetry.armed_state != "ARMED":
+            raise RuntimeError(f"Cannot takeoff: vehicle is not ARMED (armed_state={telemetry.armed_state}).")
         
         if telemetry.gps_valid:
             try:
                 mode_upper = (telemetry.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
-                if mode_upper not in ("GUIDED", "OFFBOARD", "TAKEOFF", "AUTO_TAKEOFF"):
-                    try:
-                        await self.set_mode("GUIDED")
-                    except Exception as mode_err:
-                        logger.warning(f"Pre-takeoff GUIDED mode switch failed (continuing to takeoff): {mode_err}")
+                if mode_upper not in ("GUIDED", "OFFBOARD", "TAKEOFF", "AUTO_TAKEOFF") or not self._is_fresh(self._flight_mode_ts):
+                    await self.set_mode("GUIDED")
                     self._stop_mode_keepalive()
-                try:
-                    await self.client.action.set_takeoff_altitude(altitude)
-                except Exception as alt_err:
-                    logger.warning(f"set_takeoff_altitude({altitude}) failed (continuing to takeoff): {alt_err}")
+                if seq != self._cmd_seq:
+                    logger.warning("Takeoff aborted: superseded before NAV_TAKEOFF")
+                    return False
+                # Ensure MAVSDK Offboard sender is stopped so zero-velocity setpoints cannot override Guided takeoff.
+                await self._stop_offboard_strict()
+                await self.client.action.set_takeoff_altitude(altitude)
+                if seq != self._cmd_seq:
+                    logger.warning("Takeoff aborted: superseded before action.takeoff()")
+                    return False
                 await self.client.action.takeoff()
                 return True
             except Exception as e:
@@ -292,24 +419,35 @@ class PX4FlightController(IFlightController):
                     VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
                 )
                 await self.client.offboard.start()
+                self._offboard_active = True
                 
                 # Command upward velocity (-Z in NED frame)
                 await self.client.offboard.set_velocity_body(
                     VelocityBodyYawspeed(0.0, 0.0, -1.0, 0.0)
                 )
                 
-                # Wait until we reach the approximate altitude
-                import asyncio
+                # Wait until we reach the requested target altitude
                 start_alt = telemetry.altitude if telemetry.altitude is not None else 0.0
                 target_alt = start_alt + altitude
+                reached_target = False
                 
                 for _ in range(150): # timeout after 15s
+                    if seq != self._cmd_seq:
+                        await self._stop_offboard_strict()
+                        return False
                     await asyncio.sleep(0.1)
                     current_telemetry = await self.get_telemetry()
                     current_alt = current_telemetry.altitude if current_telemetry.altitude is not None else 0.0
                     if current_alt >= target_alt - 0.2:
+                        reached_target = True
                         break
                         
+                if not reached_target:
+                    try:
+                        await self._stop_offboard_strict()
+                    except Exception:
+                        pass
+                    raise RuntimeError("Offboard Optical Flow Takeoff timed out below target altitude.")
                 # Hover in place
                 await self.client.offboard.set_velocity_body(
                     VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
@@ -318,8 +456,8 @@ class PX4FlightController(IFlightController):
             except Exception as e:
                 logger.error(f"Offboard takeoff failed: {e}")
                 try:
-                    await self.client.offboard.stop()
-                except:
+                    await self._stop_offboard_strict()
+                except Exception:
                     pass
                 raise RuntimeError(f"Offboard Optical Flow Takeoff failed: {e}")
         else:
@@ -327,13 +465,27 @@ class PX4FlightController(IFlightController):
 
     async def land(self) -> bool:
         if not self._connected: return False
+        self._cmd_seq += 1
         try:
             self._stop_mode_keepalive()
             await self.client.action.land()
             return True
         except Exception as e:
             if "TIMEOUT" in str(e):
-                return True
+                for _ in range(10):
+                    t = await self.get_telemetry()
+                    mode_upper = (t.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
+                    mode_fresh = self._is_fresh(self._flight_mode_ts)
+                    armed_fresh = self._is_fresh(self._armed_ts)
+                    if mode_upper == "LAND" and mode_fresh:
+                        logger.warning("MAVSDK timed out on LAND, but fresh telemetry confirms LAND mode entry (touchdown pending)")
+                        return True
+                    if t.armed_state == "DISARMED" and armed_fresh:
+                        logger.warning("MAVSDK timed out on LAND, but fresh telemetry confirms DISARMED")
+                        return True
+                    await asyncio.sleep(0.1)
+                logger.warning("MAVSDK timed out on LAND without fresh telemetry confirmation")
+                return False
             logger.exception(f"PX4 Land failed: {e}")
             return False
 
@@ -342,6 +494,7 @@ class PX4FlightController(IFlightController):
         if not self._telemetry.home_valid:
             logger.warning("PX4 RTL rejected: Home position invalid")
             return False
+        self._cmd_seq += 1
         try:
             self._stop_mode_keepalive()
             current_alt = self._telemetry.altitude if self._telemetry.altitude is not None else 5.0
@@ -361,6 +514,7 @@ class PX4FlightController(IFlightController):
 
     async def hover(self) -> bool:
         if not self._connected: return False
+        self._cmd_seq += 1
         try:
             self._stop_mode_keepalive()
             await self.client.action.hold()
@@ -371,6 +525,7 @@ class PX4FlightController(IFlightController):
             
     async def kill(self) -> bool:
         if not self._connected: return False
+        self._cmd_seq += 1
         try:
             await self.client.action.kill()
             return True
@@ -382,11 +537,15 @@ class PX4FlightController(IFlightController):
         if not self._connected: return False
         try:
             self._stop_mode_keepalive()
-            # alt is passed as relative altitude. MAVSDK expects absolute altitude (AMSL).
-            home_abs_alt = 0.0
-            async for terrain_info in self.client.telemetry.home():
-                home_abs_alt = terrain_info.absolute_altitude_m
-                break
+            home_abs_alt = None
+            async def _read_home_alt():
+                async for terrain_info in self.client.telemetry.home():
+                    return terrain_info.absolute_altitude_m
+                return None
+            home_abs_alt = await asyncio.wait_for(_read_home_alt(), timeout=2.0)
+            if home_abs_alt is None or not math.isfinite(home_abs_alt):
+                logger.warning("PX4 Goto aborted: invalid home altitude (%s)", home_abs_alt)
+                return False
             
             target_abs_alt = home_abs_alt + alt
             logger.info(f"PX4 Goto: lat={lat}, lon={lon}, rel_alt={alt}, abs_alt={target_abs_alt}")
@@ -404,6 +563,7 @@ class PX4FlightController(IFlightController):
             await self.client.offboard.set_position_ned(PositionNedYaw(north, east, down, yaw))
             try:
                 await self.client.offboard.start()
+                self._offboard_active = True
             except Exception as e:
                 logger.debug(f"Offboard start failed or already active: {e}")
             return True
@@ -436,6 +596,7 @@ class PX4FlightController(IFlightController):
                 )
                 try:
                     await self.client.offboard.start()
+                    self._offboard_active = True
                 except Exception as e:
                     logger.debug(f"Offboard start failed or already active: {e}")
                 return True
@@ -463,6 +624,7 @@ class PX4FlightController(IFlightController):
                 )
                 try:
                     await self.client.offboard.start()
+                    self._offboard_active = True
                 except Exception as e:
                     logger.debug(f"Offboard start failed or already active: {e}")
                 return True
@@ -472,6 +634,7 @@ class PX4FlightController(IFlightController):
 
     async def stop_movement(self) -> bool:
         if not self._connected: return False
+        self._cmd_seq += 1
         try:
             self._stop_mode_keepalive()
             telemetry = await self.get_telemetry()
@@ -482,10 +645,7 @@ class PX4FlightController(IFlightController):
             if use_manual:
                 await self.client.manual_control.set_manual_control_input(0.0, 0.0, 0.5, 0.0)
             else:
-                await self.client.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
-                )
-                await self.client.offboard.stop()
+                await self._stop_offboard_strict()
             return True
         except Exception as e:
             logger.error(f"Failed to stop movement cleanly: {e}")
@@ -495,8 +655,11 @@ class PX4FlightController(IFlightController):
         if not self._connected or not self._telemetry.home_valid:
             return None
         try:
-            async for terrain_info in self.client.telemetry.home():
-                return (terrain_info.latitude_deg, terrain_info.longitude_deg, terrain_info.absolute_altitude_m)
+            async def _read_home():
+                async for terrain_info in self.client.telemetry.home():
+                    return (terrain_info.latitude_deg, terrain_info.longitude_deg, terrain_info.absolute_altitude_m)
+                return None
+            return await asyncio.wait_for(_read_home(), timeout=2.0)
         except Exception as e:
             logger.error(f"Failed to read home position: {e}")
         return None
@@ -537,6 +700,7 @@ class PX4FlightController(IFlightController):
         expected_modes = set()
         
         try:
+            request_ts = time.monotonic()
             if mode_upper in ["RTL", "RETURN", "RETURN_TO_LAUNCH"]:
                 self._stop_mode_keepalive()
                 await self.client.action.return_to_launch()
@@ -571,14 +735,67 @@ class PX4FlightController(IFlightController):
                     "the mission plugin (mission.start_mission()), not set_mode(). "
                     "No mission-start integration exists in set_mode() currently."
                 )
-            elif mode_upper in ["GUIDED", "OFFBOARD"]:
-                # In ArduPilot, GUIDED is equivalent to PX4 OFFBOARD.
-                # MAVSDK requires a setpoint before starting offboard mode.
+            elif mode_upper == "GUIDED":
+                cur_t = await self.get_telemetry()
+                cur_mode = (cur_t.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
+                self._stop_mode_keepalive()
+                # On ArduCopter, MAVSDK telemetry.FlightMode maps GUIDED to OFFBOARD.
+                already_guided_mode = (
+                    (cur_mode == "GUIDED" or (cur_mode == "OFFBOARD" and self._autopilot_type != "PX4"))
+                    and self._is_fresh(self._flight_mode_ts)
+                )
+                already_guided_hb = (
+                    self._autopilot_type == "ARDUPILOT"
+                    and self._fc_custom_mode == 4
+                    and self._is_fresh(self._fc_heartbeat_ts)
+                )
+                if already_guided_mode or already_guided_hb:
+                    await self._stop_offboard_strict()
+                    return True
+                mavlink_direct = getattr(self.client, "mavlink_direct", None)
+                send_msg = getattr(mavlink_direct, "send_message", None) if mavlink_direct is not None else None
+                if not callable(send_msg) or MavlinkMessage is None:
+                    raise RuntimeError(
+                        "GUIDED mode-only switch is unavailable for the installed MAVSDK Python/server pair: "
+                        "mavlink_direct.send_message is not available (refusing to start an Offboard velocity stream for ArduCopter GUIDED)."
+                    )
+                target_sysid, target_compid = self._resolve_target_mavlink_ids()
+                sender_sysid, sender_compid = self._get_sender_mavlink_ids()
+                await self._stop_offboard_strict()
+                request_ts = time.monotonic()
+                msg = MavlinkMessage(
+                    message_name="COMMAND_LONG",
+                    system_id=sender_sysid,
+                    component_id=sender_compid,
+                    target_system_id=target_sysid,
+                    target_component_id=target_compid,
+                    fields_json=json.dumps({
+                        "command": 176,  # MAV_CMD_DO_SET_MODE
+                        "confirmation": 0,
+                        "param1": 1.0,   # MAV_MODE_FLAG_CUSTOM_MODE_ENABLED
+                        "param2": 4.0,   # ArduCopter GUIDED
+                        "param3": 0.0,
+                        "param4": 0.0,
+                        "param5": 0.0,
+                        "param6": 0.0,
+                        "param7": 0.0,
+                    }),
+                )
+                try:
+                    await send_msg(msg)
+                except Exception as send_err:
+                    raise RuntimeError(
+                        f"GUIDED mode-only switch failed via mavlink_direct: {send_err}"
+                    ) from send_err
+                expected_modes = {"GUIDED"} if self._autopilot_type == "PX4" else {"GUIDED", "OFFBOARD"}
+            elif mode_upper == "OFFBOARD":
+                # PX4 OFFBOARD requires setpoint priming before starting offboard mode.
                 self._stop_mode_keepalive()
                 await self.client.offboard.set_velocity_body(
                     VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
                 )
                 await self.client.offboard.start()
+                self._offboard_active = True
                 self._start_mode_keepalive("OFFBOARD")
                 expected_modes = {"GUIDED", "OFFBOARD"}
             else:
@@ -586,7 +803,7 @@ class PX4FlightController(IFlightController):
                 # does NOT expose set_custom_mode. We cannot fake it.
                 raise RuntimeError(f"Mode {mode} is not supported by the current flight-control interface.")
             
-            # Verify mode change via telemetry
+            # Verify mode change via fresh post-request telemetry (or fresh post-request ArduCopter heartbeat)
             last_seen_mode = None
             last_status_text = None
             for _ in range(30):
@@ -595,15 +812,23 @@ class PX4FlightController(IFlightController):
                 last_seen_mode = t.flight_mode
                 last_status_text = getattr(t, "status_text", None)
                 telemetry_mode = (t.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
-                if telemetry_mode and telemetry_mode in expected_modes:
+                mode_fresh = self._is_fresh(self._flight_mode_ts) and self._flight_mode_ts > request_ts
+                if telemetry_mode and telemetry_mode in expected_modes and mode_fresh:
+                    return True
+                if (
+                    mode_upper == "GUIDED"
+                    and self._autopilot_type == "ARDUPILOT"
+                    and self._fc_custom_mode == 4
+                    and self._is_fresh(self._fc_heartbeat_ts)
+                    and self._fc_heartbeat_ts > request_ts
+                ):
                     return True
                     
-            logger.warning(
-                f"Mode command for {mode} was accepted by MAVSDK, but telemetry did not "
-                f"confirm it within 3 seconds. Last telemetry mode={last_seen_mode or 'UNKNOWN'}, "
-                f"expected={sorted(expected_modes)}, status_text={last_status_text or 'NONE'}."
+            raise RuntimeError(
+                f"Mode command for {mode} was not confirmed by telemetry within 3 seconds. "
+                f"Last telemetry mode={last_seen_mode or 'UNKNOWN'}, expected={sorted(expected_modes)}, "
+                f"status_text={last_status_text or 'NONE'}."
             )
-            return True
             
         except Exception as e:
             if isinstance(e, RuntimeError):
@@ -657,6 +882,7 @@ class PX4FlightController(IFlightController):
                         self._telemetry.gps_valid = True
                     if not math.isnan(pos.relative_altitude_m):
                         self._telemetry.altitude = pos.relative_altitude_m
+                        self._altitude_ts = time.monotonic()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -672,6 +898,7 @@ class PX4FlightController(IFlightController):
                     self._mark_telemetry_fresh()
                     if not math.isnan(alt.altitude_relative_m):
                         self._telemetry.altitude = alt.altitude_relative_m
+                        self._altitude_ts = time.monotonic()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -746,13 +973,53 @@ class PX4FlightController(IFlightController):
             try:
                 async for mode in self.client.telemetry.flight_mode():
                     self._mark_telemetry_fresh()
-                    self._telemetry.flight_mode = str(mode)
+                    self._flight_mode_ts = time.monotonic()
+                    self._telemetry.flight_mode = getattr(mode, "name", str(mode))
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 logger.error(f"PX4 flight_mode subscription failed: {e}")
                 self._connected = False
                 await asyncio.sleep(2.0)
+
+    async def _subscribe_heartbeat(self):
+        mavlink_direct = getattr(self.client, "mavlink_direct", None)
+        msg_stream_fn = getattr(mavlink_direct, "message", None) if mavlink_direct is not None else None
+        if not callable(msg_stream_fn):
+            return
+        sender_sysid, _ = self._get_sender_mavlink_ids()
+        while self._connected:
+            try:
+                async for msg in msg_stream_fn("HEARTBEAT"):
+                    sysid = getattr(msg, "system_id", 0)
+                    compid = getattr(msg, "component_id", 0)
+                    if not (1 <= int(sysid) <= 255 and 1 <= int(compid) <= 255):
+                        continue
+                    if int(sysid) == sender_sysid:
+                        continue
+                    try:
+                        fields = json.loads(getattr(msg, "fields_json", "{}") or "{}")
+                    except (TypeError, ValueError):
+                        continue
+                    # Ignore GCS (type=6) or invalid autopilot (autopilot=8) heartbeats
+                    if fields.get("type") == 6 or fields.get("autopilot") == 8:
+                        continue
+                    self._fc_target_system = int(sysid)
+                    self._fc_target_component = int(compid)
+                    autopilot = fields.get("autopilot")
+                    if autopilot == 3:
+                        self._autopilot_type = "ARDUPILOT"
+                    elif autopilot == 12:
+                        self._autopilot_type = "PX4"
+                    custom_mode = fields.get("custom_mode")
+                    if isinstance(custom_mode, int) and not isinstance(custom_mode, bool):
+                        self._fc_custom_mode = custom_mode
+                    self._fc_heartbeat_ts = time.monotonic()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.debug(f"PX4 mavlink_direct HEARTBEAT subscription ended: {e}")
+                return
 
     async def _subscribe_gps_info(self):
         while self._connected:
@@ -804,11 +1071,28 @@ class PX4FlightController(IFlightController):
             try:
                 async for is_armed in self.client.telemetry.armed():
                     self._mark_telemetry_fresh()
+                    self._armed_ts = time.monotonic()
                     self._telemetry.armed_state = "ARMED" if is_armed else "DISARMED"
             except asyncio.CancelledError:
                 raise
             except Exception as e:
                 logger.error(f"PX4 armed subscription failed: {e}")
+                self._connected = False
+                await asyncio.sleep(2.0)
+
+    async def _subscribe_landed_state(self):
+        if not hasattr(self.client.telemetry, "landed_state"):
+            return
+        while self._connected:
+            try:
+                async for landed in self.client.telemetry.landed_state():
+                    self._mark_telemetry_fresh()
+                    self._landed_state_ts = time.monotonic()
+                    self._telemetry.landed_state = getattr(landed, "name", str(landed))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"PX4 landed_state subscription failed: {e}")
                 self._connected = False
                 await asyncio.sleep(2.0)
 
@@ -845,6 +1129,8 @@ class PX4FlightController(IFlightController):
                     self._mark_telemetry_fresh()
                     if status.type.name in ["WARNING", "ERROR", "CRITICAL", "EMERGENCY", "INFO"]:
                         self._telemetry.status_text = status.text
+                        if status.type.name in ["WARNING", "ERROR", "CRITICAL", "EMERGENCY"]:
+                            logger.warning(f"FC status_text [{status.type.name}]: {status.text}")
             except asyncio.CancelledError:
                 raise
             except Exception as e:

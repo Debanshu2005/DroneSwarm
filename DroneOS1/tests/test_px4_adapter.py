@@ -20,18 +20,25 @@ def base_config():
     )
 
 @pytest.mark.asyncio
-async def test_set_mode_confirmation_timeout_returns_success(base_config):
+async def test_set_mode_confirmation_timeout_raises_unconfirmed(base_config, monkeypatch):
     fc = PX4FlightController("drone1", base_config)
     fc._connected = True
     fc.client = MagicMock()
     fc.client.action.hold = AsyncMock()
-    
+
     # Mock get_telemetry to always return a mode that is NOT the target mode
     async def mock_get_telemetry():
         return TelemetryData(flight_mode="STABILIZE")
     fc.get_telemetry = mock_get_telemetry
-    
-    assert await fc.set_mode("LOITER") is True
+
+    async def fast_sleep(_dt):
+        return None
+
+    import DroneOS1.adapters.px4_adapter as px4_mod
+    monkeypatch.setattr(px4_mod.asyncio, "sleep", fast_sleep)
+
+    with pytest.raises(RuntimeError, match="not confirmed"):
+        await fc.set_mode("LOITER")
 
 @pytest.mark.asyncio
 async def test_set_mode_raises_on_unsupported_modes(base_config):
@@ -39,17 +46,18 @@ async def test_set_mode_raises_on_unsupported_modes(base_config):
     fc._connected = True
     fc.client = MagicMock()
     fc.client.action.hold = AsyncMock()
-    
+    fc.client.action.hold = AsyncMock()
+
     # AUTO should raise with a specific message
     with pytest.raises(RuntimeError) as exc_info_auto:
         await fc.set_mode("AUTO")
     assert "AUTO mode requires an uploaded mission" in str(exc_info_auto.value)
-    
+
     # STABILIZE should raise with a specific message
     with pytest.raises(RuntimeError) as exc_info_stab:
         await fc.set_mode("STABILIZE")
     assert "cannot currently be set via this interface" in str(exc_info_stab.value)
-    
+
     # Ensure no action or manual_control methods were called
     fc.client.action.hold.assert_not_called()
     fc.client.manual_control.set_manual_control_input.assert_not_called()

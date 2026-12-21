@@ -3,6 +3,7 @@ from DroneOS3.shared.utils.logger import setup_logger
 from DroneOS3.core.intents import FlightIntent, IntentSource, IntentAction
 from DroneOS3.core.flight_state import FlightStateStore
 from typing import Dict, Any
+import math
 import time
 
 logger = setup_logger("FlightManager")
@@ -43,6 +44,10 @@ class FlightManager:
                 altitude = float(params["altitude_m"])
             except (ValueError, TypeError):
                 return False
+        max_alt = float(getattr(self.fc.config, "max_altitude", 120.0)) if hasattr(self.fc, "config") else 120.0
+        if not math.isfinite(altitude) or altitude <= 0.0 or altitude > max_alt:
+            logger.warning("Takeoff rejected: invalid altitude=%s (max=%s)", altitude, max_alt)
+            return False
         intent_params = {"altitude": altitude}
         if params:
             intent_params.update({k: v for k, v in params.items() if k.startswith("_")})
@@ -112,6 +117,13 @@ class FlightManager:
         self.state_store.clear_intent(IntentSource.FORMATION)
         self.state_store.clear_intent(IntentSource.MISSION)
         self.state_store.smart_rtl_active = False
+        intent_params = {k: v for k, v in (params or {}).items() if k.startswith("_")}
+        self.state_store.submit_intent(
+            FlightIntent(IntentSource.MANUAL, IntentAction.STOP, ttl_seconds=2.0, params=intent_params)
+        )
+        stop_fn = getattr(self.fc, "stop_movement", None)
+        if callable(stop_fn):
+            return bool(await stop_fn())
         return True
 
     async def move(self, params: Dict[str, Any]) -> bool:
@@ -163,6 +175,11 @@ class FlightManager:
         mode = params.get("mode")
         if not mode:
             return False
+        mode_upper = str(mode).upper().replace("-", "_").replace(" ", "_")
+        if mode_upper == "LAND":
+            return await self.land(params)
+        if mode_upper in ("RTL", "RETURN", "RETURN_TO_LAUNCH"):
+            return await self.rtl(params)
         return await self.fc.set_mode(mode)
 
     async def formation_update(self, params: Dict[str, Any]) -> bool:
@@ -171,10 +188,21 @@ class FlightManager:
             return False
 
         drone_id = getattr(self.swarm_manager, "identity", None)
-        drone_id = getattr(drone_id, "drone_id", "unknown") if drone_id else "unknown"
+        drone_id = getattr(drone_id, "drone_id", None) if drone_id else None
+        if not drone_id:
+            drone_id = getattr(self.swarm_manager, "my_id", "unknown")
 
         slot_assignments = params.get("slot_assignments")
-        if not isinstance(slot_assignments, dict) or not slot_assignments or drone_id not in slot_assignments:
+        slot_key = None
+        if isinstance(slot_assignments, dict) and slot_assignments:
+            if drone_id in slot_assignments:
+                slot_key = drone_id
+            else:
+                for k in slot_assignments:
+                    if str(k).lower() == str(drone_id).lower():
+                        slot_key = k
+                        break
+        if slot_key is None:
             reason = f"formation rejected: no slot for {drone_id}"
             logger.warning(reason)
             self.last_rejection_reason = reason
@@ -197,6 +225,8 @@ class FlightManager:
         try:
             spacing = float(params.get("spacing", 0.0))
             cfg = getattr(self, "_flight_config", None)
+            from DroneOS3.core.formation_manager import compute_min_formation_spacing
+            min_viable = compute_min_formation_spacing(cfg)
             min_sep = 8.0
             min_ca = 2.0
             if cfg is not None:
@@ -204,7 +234,6 @@ class FlightManager:
                     min_sep = float(getattr(cfg.formation, "min_formation_separation_m", min_sep))
                 if getattr(cfg, "collision_avoidance", None):
                     min_ca = float(getattr(cfg.collision_avoidance, "min_horizontal_distance", min_ca))
-            min_viable = 1.5 * max(min_sep, min_ca)
             if spacing < min_viable:
                 reason = (
                     f"formation rejected: spacing {spacing:.1f}m is below minimum {min_viable:.1f}m "
@@ -222,7 +251,7 @@ class FlightManager:
         self._active_navigation_frame = "GLOBAL_RELATIVE_ALT"
         self.formation_params = params
         
-        slot = slot_assignments[drone_id]
+        slot = slot_assignments[slot_key]
         logger.info(
             "FORMATION_COMMAND_RECEIVED drone=%s type=%s spacing=%s slot=%s members=%s",
             drone_id, params.get("type"), params.get("spacing"), slot,

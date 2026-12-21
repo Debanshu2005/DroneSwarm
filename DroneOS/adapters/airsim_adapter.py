@@ -505,7 +505,7 @@ class AirSimFlightController(IFlightController):
             return False
 
     async def stop_movement(self) -> bool:
-        return await self.hover()
+        return await self.hover(force=True)
 
     async def get_home_position(self) -> Optional[Tuple[float, float, float]]:
         if not self._connected or self.client is None: return None

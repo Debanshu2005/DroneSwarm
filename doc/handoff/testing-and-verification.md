@@ -110,4 +110,6 @@ Before submitting any pull request or merging a feature branch:
 3. Zero illegal `from DroneOS.` imports exist inside `DroneOS1`, `DroneOS2`, or `DroneOS3`.
 4. Working tree is clean (`git status`).
 
-<!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->
+5. **Hardware Verification (Pi / Pixhawk / ArduCopter):**
+   - Verify the Pi-to-Pixhawk serial MAVLink heartbeat and configured GCS system ID (`SYSID_MYGCS` vs `FS_GCS_ENABLE`) directly on the flight controller; PhoneOS/relay WebSocket heartbeats do not prove FC MAVLink heartbeat health.
+   - Verify `ARM -> TAKEOFF` liftoff/climb confirmation and `LAND`/`RTL` preemption outdoors with props only after pre-arm checks pass.

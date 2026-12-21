@@ -1,5 +1,5 @@
 from typing import Optional, List, Dict, Any, Literal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class DroneConfig(BaseModel):
     drone_id: str
@@ -54,6 +54,10 @@ class FlightConfig(BaseModel):
     pipeline_hz: float = 20.0
     px4_connection_string: str
     px4_connection_candidates: Optional[List[str]] = None
+    mavsdk_sysid: int = Field(default=245, ge=1, le=255)
+    mavsdk_compid: int = Field(default=190, ge=1, le=255)
+    mavlink_target_system: Optional[int] = Field(default=None, ge=1, le=255)
+    mavlink_target_component: Optional[int] = Field(default=None, ge=1, le=255)
     airsim_host: str
     airsim_port: int
     airsim_timeout: float = 5.0

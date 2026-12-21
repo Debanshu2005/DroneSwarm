@@ -2,7 +2,7 @@ pydantic>=2.7.0
 pydantic-settings>=2.0.0
 pyyaml>=6.0
 msgpack-rpc-python>=0.4.1
-mavsdk>=2.5.0,<4
+mavsdk>=2.5.0,<4  # core adapter supports >=2.5.0; mode-only GUIDED uses mavlink_direct (3.x+)
 psutil>=5.9.0
 
 # Perception & ML dependencies

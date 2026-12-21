@@ -1,10 +1,13 @@
-import pytest
 import asyncio
-from unittest.mock import MagicMock, patch
+import time
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from DroneOS3.adapters.px4_adapter import PX4FlightController
 from DroneOS3.shared.config.models import FlightConfig
 from DroneOS3.shared.protocol.messages import TelemetryData
+
 
 @pytest.fixture
 def base_config():
@@ -16,65 +19,56 @@ def base_config():
         airsim_host="127.0.0.1",
         airsim_port=41451,
         airsim_timeout=5.0,
-        airsim_retry_count=3
+        airsim_retry_count=3,
     )
+
 
 @pytest.mark.asyncio
 async def test_explicit_serial_configuration(base_config, monkeypatch):
     fc = PX4FlightController("drone3", base_config)
-    
-    # We want to ensure that glob is NOT called if we use an explicit string.
+
     glob_mock = MagicMock()
     monkeypatch.setattr("glob.glob", glob_mock)
-    
-    # We mock MAVSDK System to just return immediately
+
     mock_system = MagicMock()
-    
-    # Also mock wait_for to prevent actual sleeping
+
     async def mock_wait_for(coro, timeout):
         if asyncio.iscoroutine(coro):
             coro.close()
         return True
+
     monkeypatch.setattr(asyncio, "wait_for", mock_wait_for)
-    
+
     with patch("DroneOS3.adapters.px4_adapter.System", return_value=mock_system):
-        # We expect this to try to connect to the exact string in base_config
         await fc.connect()
-        
-        # Ensure we didn't search USB paths
         glob_mock.assert_not_called()
-        
-        # Ensure we called connect with the explicit string
         mock_system.connect.assert_called_once_with(system_address="serial:///dev/serial0:57600")
-        
         await fc.disconnect()
+
 
 @pytest.mark.asyncio
 async def test_auto_serial_fallback_preserved(base_config, monkeypatch):
     base_config.px4_connection_string = "serial://auto:115200"
     fc = PX4FlightController("drone3", base_config)
-    
+
     glob_mock = MagicMock(return_value=["/dev/ttyUSB0"])
     monkeypatch.setattr("glob.glob", glob_mock)
-    
+
     mock_system = MagicMock()
-    
+
     async def mock_wait_for(coro, timeout):
         if asyncio.iscoroutine(coro):
             coro.close()
         return True
+
     monkeypatch.setattr(asyncio, "wait_for", mock_wait_for)
-    
+
     with patch("DroneOS3.adapters.px4_adapter.System", return_value=mock_system):
         await fc.connect()
-        
-        # Ensure we DID search USB paths
         assert glob_mock.called
-        
-        # Because we mocked glob to return /dev/ttyUSB0 and it's drone3, it falls back to the last one
         mock_system.connect.assert_called_once_with(system_address="serial:///dev/ttyUSB0:115200")
-        
         await fc.disconnect()
+
 
 @pytest.mark.asyncio
 async def test_arm_rejection_includes_prearm_context(base_config):
@@ -105,3 +99,45 @@ async def test_arm_rejection_includes_prearm_context(base_config):
     assert "PreArm: GPS fix required" in message
     assert "is_armable=False" in message
     assert "gps_valid=False" in message
+
+
+@pytest.mark.asyncio
+async def test_set_mode_confirmation_timeout_raises_unconfirmed(base_config, monkeypatch):
+    fc = PX4FlightController("drone1", base_config)
+    fc._connected = True
+    fc.client = MagicMock()
+    fc.client.action.hold = AsyncMock()
+
+    async def mock_get_telemetry():
+        return TelemetryData(flight_mode="STABILIZE")
+
+    fc.get_telemetry = mock_get_telemetry
+
+    async def fast_sleep(_dt):
+        return None
+
+    import DroneOS3.adapters.px4_adapter as px4_mod
+    monkeypatch.setattr(px4_mod.asyncio, "sleep", fast_sleep)
+
+    with pytest.raises(RuntimeError, match="not confirmed"):
+        await fc.set_mode("LOITER")
+
+
+@pytest.mark.asyncio
+async def test_set_mode_raises_on_unsupported_modes(base_config):
+    fc = PX4FlightController("drone1", base_config)
+    fc._connected = True
+    fc.client = MagicMock()
+    fc.client.action.hold = AsyncMock()
+
+    with pytest.raises(RuntimeError) as exc_info_auto:
+        await fc.set_mode("AUTO")
+    assert "AUTO mode requires an uploaded mission" in str(exc_info_auto.value)
+
+    with pytest.raises(RuntimeError) as exc_info_stab:
+        await fc.set_mode("STABILIZE")
+    assert "cannot currently be set via this interface" in str(exc_info_stab.value)
+
+    fc.client.action.hold.assert_not_called()
+    fc.client.manual_control.set_manual_control_input.assert_not_called()
+    fc.client.manual_control.start_altitude_control.assert_not_called()

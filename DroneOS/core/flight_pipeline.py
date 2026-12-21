@@ -21,14 +21,17 @@ class Arbiter:
         if not valid_intents:
             return FlightIntent(IntentSource.IDLE, IntentAction.IDLE)
 
-        latched = state_store is not None and state_store.is_landing_latched()
+        latched = state_store is not None and state_store.is_landing_latched() is True
+        takeoff_held = state_store is not None and state_store.is_takeoff_held() is True
 
-        if latched:
-            # While latch is active: only SAFETY and critical-manual LAND/RTL may win
+        if latched or takeoff_held:
+            # While landing latch is active: only SAFETY and critical-manual (TAKEOFF/LAND/RTL/STOP) may win.
+            # While takeoff liftoff hold is active: SAFETY, COLLISION, and critical-manual may win.
             global _latch_log_time
             allowed = []
+            allowed_sources = {IntentSource.SAFETY} if latched else {IntentSource.SAFETY, IntentSource.COLLISION}
             for intent in valid_intents:
-                if intent.source == IntentSource.SAFETY:
+                if intent.source in allowed_sources:
                     allowed.append(intent)
                 elif is_critical_manual_intent(intent):
                     allowed.append(intent)
@@ -36,7 +39,8 @@ class Arbiter:
                     now = time.monotonic()
                     if now - _latch_log_time > 1.0:
                         logger.debug(
-                            "LANDING_LATCH ignoring source=%s action=%s",
+                            "%s ignoring source=%s action=%s",
+                            "LANDING_LATCH" if latched else "TAKEOFF_HOLD",
                             intent.source.name, intent.action.value
                         )
                         _latch_log_time = now
@@ -113,6 +117,15 @@ class CommandWriter:
                 else:
                     result = await self.fc.hover()
                 logger.info("FC invoke hover returned success=%s", result)
+                return bool(result)
+
+            elif intent.action == IntentAction.STOP:
+                logger.info("FC invoking stop_movement")
+                if hasattr(self.fc, "stop_movement"):
+                    result = await self.fc.stop_movement()
+                else:
+                    result = await self.fc.hover()
+                logger.info("FC invoke stop_movement returned success=%s", result)
                 return bool(result)
 
             elif intent.action == IntentAction.LAND:
@@ -197,6 +210,79 @@ class FlightPipeline:
         self.on_intent_dispatched = None
         self.on_intent_result = None
         self.last_winning_key = None
+        self._inflight_task = None
+        self._inflight_intent = None
+        self._writer_epoch = 0
+        self._last_movement_active = False
+
+    @staticmethod
+    def _is_protective_intent(intent: FlightIntent) -> bool:
+        return intent.source in (IntentSource.SAFETY, IntentSource.COLLISION) or intent.action in (
+            IntentAction.LAND,
+            IntentAction.RTL,
+            IntentAction.STOP,
+            IntentAction.EMERGENCY_KILL,
+        )
+
+    async def _run_writer(self, safe_intent: FlightIntent, winning_intent: FlightIntent, epoch: int) -> None:
+        try:
+            result = await self.command_writer.execute(safe_intent)
+        except asyncio.CancelledError:
+            logger.warning(
+                "Cancelled superseded writer task action=%s epoch=%d current_epoch=%d",
+                safe_intent.action.value, epoch, self._writer_epoch
+            )
+            raise
+
+        if epoch != self._writer_epoch:
+            logger.warning(
+                "Ignoring late %s result from superseded epoch=%d (current=%d)",
+                safe_intent.action.value, epoch, self._writer_epoch
+            )
+            return
+
+        if safe_intent.action != IntentAction.IDLE:
+            logger.info("FLIGHT_EXEC_RESULT %s vehicle=%s success=%s",
+                        safe_intent.action.value,
+                        getattr(self.fc, "vehicle_name", getattr(self.fc, "vehicle_id", "unknown")),
+                        bool(result))
+
+        if winning_intent.source.name == "FORMATION" and winning_intent.action.value != "IDLE":
+            vehicle = getattr(self.fc, "vehicle_name", getattr(self.fc, "vehicle_id", "unknown"))
+            logger.info(
+                "FORMATION_EXEC_RESULT drone=%s action=%s success=%s",
+                vehicle, winning_intent.action.value, bool(result)
+            )
+
+        if is_critical_manual_intent(winning_intent):
+            if self.on_intent_result:
+                try:
+                    await self.on_intent_result(winning_intent, result)
+                except Exception:
+                    logger.exception("on_intent_result callback failed")
+            cleared = self.state_store.complete_intent(winning_intent)
+            logger.info("Critical manual %s completed success=%s cleared=%s",
+                        winning_intent.action.value, result, cleared)
+
+    async def _dispatch_writer(self, safe_intent: FlightIntent, winning_intent: FlightIntent, loop_interval: float) -> None:
+        epoch = self._writer_epoch
+        task = asyncio.create_task(self._run_writer(safe_intent, winning_intent, epoch))
+        self._inflight_task = task
+        self._inflight_intent = winning_intent
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=max(0.01, loop_interval))
+        except asyncio.TimeoutError:
+            # Adapter call exceeded one tick; keep loop responsive for protective preemption.
+            return
+        if self._inflight_task is task and task.done():
+            self._inflight_task = None
+            self._inflight_intent = None
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("Inflight writer task failed")
 
     async def run_pipeline_loop(self):
         self._running = True
@@ -221,6 +307,28 @@ class FlightPipeline:
             intents = self.state_store.get_intents()
             winning_intent = self.arbiter.select_winner(intents, self.state_store)
 
+            if self._inflight_task is not None and self._inflight_task.done():
+                self._inflight_task = None
+                self._inflight_intent = None
+
+            if self._inflight_task is not None:
+                if self._is_protective_intent(winning_intent) and winning_intent is not self._inflight_intent:
+                    logger.warning(
+                        "Protective preemption: cancelling inflight %s for %s",
+                        self._inflight_intent.action.value if self._inflight_intent else "unknown",
+                        winning_intent.action.value,
+                    )
+                    self._writer_epoch += 1
+                    old_task = self._inflight_task
+                    self._inflight_task = None
+                    self._inflight_intent = None
+                    old_task.cancel()
+                    await asyncio.sleep(0)
+                else:
+                    elapsed = time.monotonic() - start_time
+                    await asyncio.sleep(max(0.0, loop_interval - elapsed))
+                    continue
+
             winning_key = (winning_intent.source, winning_intent.action)
             if winning_key != self.last_winning_key:
                 self.last_winning_key = winning_key
@@ -241,6 +349,20 @@ class FlightPipeline:
                         winning_intent.source.name if winning_intent.source else "IDLE"
                     )
 
+            if winning_intent.action == IntentAction.IDLE:
+                if self._last_movement_active:
+                    self._last_movement_active = False
+                    stop_intent = FlightIntent(IntentSource.MANUAL, IntentAction.STOP, ttl_seconds=1.0)
+                    await self._dispatch_writer(stop_intent, stop_intent, loop_interval)
+                elapsed = time.monotonic() - start_time
+                await asyncio.sleep(max(0.0, loop_interval - elapsed))
+                continue
+
+            self._last_movement_active = winning_intent.action in (
+                IntentAction.MOVE_VELOCITY,
+                IntentAction.MOVE_VELOCITY_NED,
+            )
+
             safe_intent = self.safety_filter.validate(winning_intent, telemetry)
 
             if is_critical_manual_intent(winning_intent) and self.on_intent_dispatched:
@@ -257,32 +379,13 @@ class FlightPipeline:
                     vehicle, winning_intent.action.value, vehicle, winning_intent.params
                 )
 
-            result = await self.command_writer.execute(safe_intent)
-            if safe_intent.action != IntentAction.IDLE:
-                logger.info("FLIGHT_EXEC_RESULT %s vehicle=%s success=%s",
-                            safe_intent.action.value,
-                            getattr(self.fc, "vehicle_name", getattr(self.fc, "vehicle_id", "unknown")),
-                            bool(result))
-
-            if winning_intent.source.name == "FORMATION" and winning_intent.action.value != "IDLE":
-                vehicle = getattr(self.fc, "vehicle_name", getattr(self.fc, "vehicle_id", "unknown"))
-                logger.info(
-                    "FORMATION_EXEC_RESULT drone=%s action=%s success=%s",
-                    vehicle, winning_intent.action.value, bool(result)
-                )
-
-            if is_critical_manual_intent(winning_intent):
-                if self.on_intent_result:
-                    try:
-                        await self.on_intent_result(winning_intent, result)
-                    except Exception:
-                        logger.exception("on_intent_result callback failed")
-                cleared = self.state_store.complete_intent(winning_intent)
-                logger.info("Critical manual %s completed success=%s cleared=%s",
-                            winning_intent.action.value, result, cleared)
+            await self._dispatch_writer(safe_intent, winning_intent, loop_interval)
 
             elapsed = time.monotonic() - start_time
             await asyncio.sleep(max(0.0, loop_interval - elapsed))
 
     def stop(self):
         self._running = False
+        self._writer_epoch += 1
+        if self._inflight_task is not None and not self._inflight_task.done():
+            self._inflight_task.cancel()

@@ -1,6 +1,6 @@
 import os
 import time
-from typing import Dict, Any, Callable, Coroutine
+from typing import Dict, Any, Callable, Coroutine, Optional
 from pydantic import ValidationError
 from DroneOS.shared.protocol.messages import ControlMessage, CommandAction, CommandLifecycleMessage
 from DroneOS.shared.utils.logger import setup_logger
@@ -35,21 +35,120 @@ class CommandHandler:
         self.expected_peer_count = int(expected_count) if expected_count.isdigit() else 0
         self._processed_cmds = []
         self._pending_pipeline_commands = {}
+        self._takeoff_monitor_tasks = {}
+        self._active_critical_command = None
+        self._active_critical_cmd_id = None
         self.flight_manager = None
 
     async def on_pipeline_intent_dispatched(self, intent) -> None:
         command_id = intent.params.get("_command_id")
         pending = self._pending_pipeline_commands.get(command_id)
         if pending:
+            pending["dispatched_ts"] = time.monotonic()
+            fc = self.flight_controller
+            pre_alt = getattr(getattr(fc, "_telemetry", None), "altitude", None)
+            alt_ts = getattr(fc, "_altitude_ts", None)
+            is_fresh_fn = getattr(fc, "_is_fresh", None)
+            if alt_ts is not None and callable(is_fresh_fn) and not is_fresh_fn(alt_ts):
+                pre_alt = None
+            pending["pre_takeoff_alt"] = pre_alt
+            if (
+                pending.get("action") == CommandAction.TAKEOFF
+                and getattr(fc, "requires_async_takeoff_confirm", False)
+                and self.flight_manager is not None
+            ):
+                self.flight_manager.state_store.set_takeoff_hold(command_id)
             self._send_lifecycle(pending["sender_id"], pending["action"], "AIRSIM_DISPATCHED", cmd_id=pending["cmd_id"])
 
+    async def _monitor_takeoff_liftoff(self, command_id: str, pending: Dict[str, Any], target_alt: float, pre_alt: Optional[float]) -> None:
+        import asyncio
+        timeout_s = float(getattr(self, "takeoff_confirm_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_confirm_timeout_s", 8.0)))
+        deadline = time.monotonic() + timeout_s
+        dispatch_ts = float(pending.get("dispatched_ts") or time.monotonic())
+        min_rise = min(0.4, max(0.15, 0.35 * float(target_alt or 1.0)))
+        reported_taking_off = False
+        try:
+            while time.monotonic() < deadline:
+                if command_id not in self._pending_pipeline_commands:
+                    return
+                fc = self.flight_controller
+                t = await fc.get_telemetry()
+                is_fresh_fn = getattr(fc, "_is_fresh", None)
+
+                landed = getattr(t, "landed_state", None)
+                landed_ts = getattr(fc, "_landed_state_ts", None)
+                landed_fresh = (
+                    isinstance(landed_ts, (int, float))
+                    and landed_ts > dispatch_ts
+                    and (not callable(is_fresh_fn) or is_fresh_fn(landed_ts))
+                )
+                if landed == "IN_AIR" and landed_fresh:
+                    if not pending["future"].done():
+                        pending["future"].set_result(True)
+                    return
+                if landed == "TAKING_OFF" and landed_fresh and not reported_taking_off:
+                    reported_taking_off = True
+                    logger.info("Takeoff progress: FC reported TAKING_OFF (awaiting IN_AIR or climb)")
+
+                alt = getattr(t, "altitude", None)
+                alt_ts = getattr(fc, "_altitude_ts", None)
+                alt_fresh = (
+                    isinstance(alt_ts, (int, float))
+                    and alt_ts > dispatch_ts
+                    and (not callable(is_fresh_fn) or is_fresh_fn(alt_ts))
+                )
+                if pre_alt is not None and alt is not None and alt_fresh and (alt - pre_alt) >= min_rise:
+                    if not pending["future"].done():
+                        pending["future"].set_result(True)
+                    return
+                await asyncio.sleep(0.1)
+            if pre_alt is None:
+                pending["failure_reason"] = (
+                    "Takeoff acknowledged by FC, but no fresh post-dispatch IN_AIR "
+                    "or valid altitude baseline/climb was observed within deadline."
+                )
+            else:
+                pending["failure_reason"] = "Takeoff acknowledged by FC, but no liftoff (IN_AIR) or climb observed within deadline."
+            if not pending["future"].done():
+                pending["future"].set_result(False)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            pending["failure_reason"] = f"Takeoff climb monitor failed: {e}"
+            if not pending["future"].done():
+                pending["future"].set_result(False)
+        finally:
+            self._takeoff_monitor_tasks.pop(command_id, None)
+            if self.flight_manager is not None:
+                self.flight_manager.state_store.clear_takeoff_hold(command_id)
+
     async def on_pipeline_intent_result(self, intent, success: bool) -> None:
+        import asyncio
         command_id = intent.params.get("_command_id")
         pending = self._pending_pipeline_commands.get(command_id)
         if not pending:
             return
         self._send_lifecycle(pending["sender_id"], pending["action"], "AIRSIM_RESULT",
                              reason=f"success={bool(success)}", cmd_id=pending["cmd_id"])
+        if (
+            success
+            and intent.action.value == "TAKEOFF"
+            and getattr(self.flight_controller, "requires_async_takeoff_confirm", False)
+        ):
+            self._send_lifecycle(
+                pending["sender_id"],
+                pending["action"],
+                "FC_ACKNOWLEDGED",
+                reason="Takeoff acknowledged by FC; monitoring climb",
+                cmd_id=pending["cmd_id"],
+            )
+            pre_alt = pending.get("pre_takeoff_alt")
+            target_alt = float(intent.params.get("altitude", 1.0) or 1.0)
+            mon_task = asyncio.create_task(
+                self._monitor_takeoff_liftoff(command_id, pending, target_alt, pre_alt)
+            )
+            self._takeoff_monitor_tasks[command_id] = mon_task
+            return
         if not pending["future"].done():
             pending["future"].set_result(bool(success))
 
@@ -202,32 +301,57 @@ class CommandHandler:
             logger.info(f"COMMAND_RX sender={message.sender_id} target={message.target_id} action={message.action.value}")
             self._send_lifecycle(message.sender_id, message.action, "BACKEND_RECEIVED", cmd_id=message.cmd_id)
             
-            critical_actions = [CommandAction.ARM, CommandAction.TAKEOFF, CommandAction.LAND, CommandAction.RTL]
-            pipeline_actions = {CommandAction.TAKEOFF, CommandAction.LAND, CommandAction.RTL}
+            effective_action = message.action
+            if message.action == CommandAction.SET_MODE:
+                mode_upper = str((message.params or {}).get("mode", "")).upper().replace("-", "_").replace(" ", "_")
+                if mode_upper == "LAND":
+                    effective_action = CommandAction.LAND
+                elif mode_upper in ("RTL", "RETURN", "RETURN_TO_LAUNCH"):
+                    effective_action = CommandAction.RTL
+
+            critical_actions = [CommandAction.ARM, CommandAction.TAKEOFF, CommandAction.LAND, CommandAction.RTL, CommandAction.STOP]
+            pipeline_actions = {CommandAction.TAKEOFF, CommandAction.LAND, CommandAction.RTL, CommandAction.STOP}
             # FORMATION_UPDATE stores params and activates the FormationEngine;
             # it does NOT mean flight movement has completed — use FORMATION_ACTIVE.
             formation_actions = {CommandAction.FORMATION_UPDATE}
-            is_critical = message.action in critical_actions
-            await_pipeline_result = message.action in pipeline_actions
-            
-            if is_critical:
-                if getattr(self, '_active_critical_command', None) is not None:
-                    rejection = f"Command rejected: Another critical command ({self._active_critical_command.value}) is already active."
-                    logger.warning(rejection)
-                    self._send_lifecycle(message.sender_id, message.action, "REJECTED", reason=rejection, cmd_id=message.cmd_id)
-                    return False
-                self._active_critical_command = message.action
+            is_critical = effective_action in critical_actions
+            await_pipeline_result = effective_action in pipeline_actions
 
-            rejection_reason = await self._validate_safety_gate(message.action)
+            # Validate incoming request before preempting an active command.
+            rejection_reason = await self._validate_safety_gate(effective_action)
             if rejection_reason:
                 logger.warning(rejection_reason)
                 self._send_lifecycle(message.sender_id, message.action, "REJECTED", reason=rejection_reason, cmd_id=message.cmd_id)
-                if is_critical:
-                    self._active_critical_command = None
                 return False
 
-            params = dict(message.params or {})
             pipeline_command_id = message.cmd_id or f"pipeline-{time.monotonic_ns()}"
+            if is_critical:
+                active_cmd = getattr(self, '_active_critical_command', None)
+                if active_cmd is not None:
+                    if effective_action in (CommandAction.LAND, CommandAction.RTL, CommandAction.STOP) and active_cmd == CommandAction.TAKEOFF:
+                        logger.warning(f"{effective_action.value} preempting active {active_cmd.value}")
+                        for pid, entry in list(self._pending_pipeline_commands.items()):
+                            if entry.get("action") == CommandAction.TAKEOFF:
+                                mon = self._takeoff_monitor_tasks.pop(pid, None)
+                                if mon and not mon.done():
+                                    mon.cancel()
+                                entry["failure_reason"] = f"Superseded by {effective_action.value}"
+                                fut = entry.get("future")
+                                if fut and not fut.done():
+                                    fut.set_result(False)
+                                await self._cancel_pending_pipeline_command(pid)
+                                self._pending_pipeline_commands.pop(pid, None)
+                                if self.flight_manager is not None:
+                                    self.flight_manager.state_store.clear_takeoff_hold(pid)
+                    else:
+                        rejection = f"Command rejected: Another critical command ({active_cmd.value}) is already active."
+                        logger.warning(rejection)
+                        self._send_lifecycle(message.sender_id, message.action, "REJECTED", reason=rejection, cmd_id=message.cmd_id)
+                        return False
+                self._active_critical_command = effective_action
+                self._active_critical_cmd_id = pipeline_command_id
+
+            params = dict(message.params or {})
             if await_pipeline_result:
                 import asyncio
                 self._pending_pipeline_commands[pipeline_command_id] = {"future": asyncio.get_running_loop().create_future(), "sender_id": message.sender_id, "action": message.action, "cmd_id": message.cmd_id}
@@ -252,8 +376,9 @@ class CommandHandler:
                 except asyncio.TimeoutError:
                     error_text = f"{message.action.name} timed out."
                     self._send_lifecycle(message.sender_id, message.action, "TIMEOUT", reason=error_text, cmd_id=message.cmd_id)
-                    if is_critical:
+                    if is_critical and getattr(self, '_active_critical_cmd_id', None) == pipeline_command_id:
                         self._active_critical_command = None
+                        self._active_critical_cmd_id = None
                     return False
 
                 if not success:
@@ -268,9 +393,12 @@ class CommandHandler:
                     elif message.action == CommandAction.ARM:
                         error_text = "ARM rejected by Pixhawk; check Pixhawk pre-arm checks."
                     self._send_lifecycle(message.sender_id, message.action, "REJECTED", reason=error_text, cmd_id=message.cmd_id)
-                    if is_critical:
+                    if is_critical and getattr(self, '_active_critical_cmd_id', None) == pipeline_command_id:
                         self._active_critical_command = None
+                        self._active_critical_cmd_id = None
                     self._pending_pipeline_commands.pop(pipeline_command_id, None)
+                    if self.flight_manager is not None:
+                        self.flight_manager.state_store.clear_takeoff_hold(pipeline_command_id)
                     return False
                 if await_pipeline_result:
                     try:
@@ -279,21 +407,31 @@ class CommandHandler:
                         self._send_lifecycle(message.sender_id, message.action, "TIMEOUT", reason="Flight-controller dispatch timed out.", cmd_id=message.cmd_id)
                         await self._cancel_pending_pipeline_command(pipeline_command_id)
                         self._pending_pipeline_commands.pop(pipeline_command_id, None)
-                        if is_critical:
+                        if self.flight_manager is not None:
+                            self.flight_manager.state_store.clear_takeoff_hold(pipeline_command_id)
+                        if is_critical and getattr(self, '_active_critical_cmd_id', None) == pipeline_command_id:
                             self._active_critical_command = None
+                            self._active_critical_cmd_id = None
                         return False
-                    self._pending_pipeline_commands.pop(pipeline_command_id, None)
+                    entry_snapshot = self._pending_pipeline_commands.pop(pipeline_command_id, None) or {}
                     if not result:
-                        self._send_lifecycle(message.sender_id, message.action, "FAILED", reason="Flight-controller returned failure.", cmd_id=message.cmd_id)
-                        if is_critical:
+                        fail_reason = entry_snapshot.get("failure_reason") or "Flight-controller returned failure."
+                        self._send_lifecycle(message.sender_id, message.action, "FAILED", reason=fail_reason, cmd_id=message.cmd_id)
+                        if self.flight_manager is not None:
+                            self.flight_manager.state_store.clear_takeoff_hold(pipeline_command_id)
+                        if is_critical and getattr(self, '_active_critical_cmd_id', None) == pipeline_command_id:
                             self._active_critical_command = None
+                            self._active_critical_cmd_id = None
                         return False
+                if self.flight_manager is not None:
+                    self.flight_manager.state_store.clear_takeoff_hold(pipeline_command_id)
                 
                 # FORMATION_UPDATE: params stored, engine is now active — not "movement complete"
                 final_stage = "FORMATION_ACTIVE" if message.action in formation_actions else "ACCEPTED"
                 self._send_lifecycle(message.sender_id, message.action, final_stage, cmd_id=message.cmd_id)
-                if is_critical:
+                if is_critical and getattr(self, '_active_critical_cmd_id', None) == pipeline_command_id:
                     self._active_critical_command = None
+                    self._active_critical_cmd_id = None
                 return True
             except Exception as e:
                 error_msg = str(e)
@@ -303,11 +441,14 @@ class CommandHandler:
                 self._send_lifecycle(message.sender_id, message.action, "REJECTED", reason=error_msg, cmd_id=message.cmd_id)
                 if hasattr(self, 'error_learning') and self.error_learning:
                     self.error_learning.report_error(self.node_id, "COMMAND_HANDLER", error_msg)
-                if is_critical:
+                if is_critical and getattr(self, '_active_critical_cmd_id', None) == pipeline_command_id:
                     self._active_critical_command = None
+                    self._active_critical_cmd_id = None
                 if await_pipeline_result:
                     await self._cancel_pending_pipeline_command(pipeline_command_id)
                 self._pending_pipeline_commands.pop(pipeline_command_id, None)
+                if self.flight_manager is not None:
+                    self.flight_manager.state_store.clear_takeoff_hold(pipeline_command_id)
                 return False
         else:
             logger.warning(f"No handler registered for command: {message.action.value}")

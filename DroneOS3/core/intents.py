@@ -21,6 +21,7 @@ class IntentAction(str, Enum):
     GOTO = "GOTO"
     GOTO_NED = "GOTO_NED"
     TAKEOFF = "TAKEOFF"
+    STOP = "STOP"
     EMERGENCY_KILL = "EMERGENCY_KILL"
 
 class FlightIntent:

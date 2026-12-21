@@ -6,7 +6,7 @@ from DroneOS.core.intents import FlightIntent, IntentSource, IntentAction
 from DroneOS.shared.utils.logger import setup_logger
 
 logger = setup_logger("FlightStateStore")
-CRITICAL_MANUAL_ACTIONS = {IntentAction.TAKEOFF, IntentAction.LAND, IntentAction.RTL}
+CRITICAL_MANUAL_ACTIONS = {IntentAction.TAKEOFF, IntentAction.LAND, IntentAction.RTL, IntentAction.STOP}
 
 def is_critical_manual_intent(intent: FlightIntent) -> bool:
     return intent.source == IntentSource.MANUAL and intent.action in CRITICAL_MANUAL_ACTIONS
@@ -46,6 +46,9 @@ class FlightStateStore:
 
         # Landing latch: while active, FORMATION/MISSION/COLLISION intents are suppressed
         self.landing_latch_until: float = 0.0
+        # Takeoff hold: while active (monitoring liftoff), FORMATION/MISSION/non-critical MANUAL are suppressed
+        self.takeoff_hold_cmd_id: str | None = None
+        self.takeoff_hold_until: float = 0.0
 
     def set_landing_latch(self, seconds: float = None) -> None:
         duration = seconds if seconds is not None else self._LANDING_LATCH_DURATION
@@ -59,13 +62,28 @@ class FlightStateStore:
     def is_landing_latched(self) -> bool:
         return time.monotonic() < self.landing_latch_until
 
+    def set_takeoff_hold(self, command_id: str, seconds: float = 60.0) -> None:
+        self.takeoff_hold_cmd_id = command_id
+        self.takeoff_hold_until = time.monotonic() + seconds
+        logger.debug("TAKEOFF_HOLD set for cmd=%s (%.1fs)", command_id, seconds)
+
+    def clear_takeoff_hold(self, command_id: str | None = None) -> None:
+        if command_id is None or self.takeoff_hold_cmd_id == command_id:
+            self.takeoff_hold_cmd_id = None
+            self.takeoff_hold_until = 0.0
+            logger.debug("TAKEOFF_HOLD cleared (cmd=%s)", command_id)
+
+    def is_takeoff_held(self) -> bool:
+        return self.takeoff_hold_cmd_id is not None and time.monotonic() < self.takeoff_hold_until
+
     def update_local_telemetry(self, telemetry: TelemetryData):
         self.local_telemetry = telemetry
-        # Auto-clear latch when drone is disarmed or on the ground
+        # Auto-clear latch when drone is disarmed, confirmed on ground, or fresh altitude < 0.3m
         if self.is_landing_latched():
             armed = getattr(telemetry, "armed_state", None)
-            alt = telemetry.altitude or 0.0
-            if armed == "DISARMED" or alt < 0.3:
+            landed = getattr(telemetry, "landed_state", None)
+            alt = telemetry.altitude
+            if armed == "DISARMED" or landed == "ON_GROUND" or (alt is not None and alt < 0.3):
                 self.clear_landing_latch()
 
     def submit_intent(self, intent: FlightIntent):
