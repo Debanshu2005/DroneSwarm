@@ -406,31 +406,50 @@ export default function DroneControlView({ setView }) {
                    {tel.armed_state || 'DISARMED'}
                 </div>
                  <div className="hud-status-text muted" style={{ display: 'flex', alignItems: 'center' }}>
-                    <select
-                        value={tel.flight_mode || ''}
-                        onChange={(e) => requestCommand(CommandAction.SET_MODE, { mode: e.target.value })}
-                        style={{
-                            background: 'transparent',
-                            color: 'inherit',
-                            border: '1px solid var(--border)',
-                            borderRadius: '4px',
-                            fontSize: '10px',
-                            fontWeight: 'bold',
-                            outline: 'none',
-                            padding: '2px 4px',
-                            cursor: 'pointer'
-                        }}
-                    >
-                        {!tel.flight_mode && <option value="" disabled>---</option>}
-                        <option value="LOITER">LOITER</option>
-                        <option value="ALT_HOLD">ALT_HOLD</option>
-                        <option value="GUIDED">GUIDED</option>
-                        <option value="RTL">RTL</option>
-                        <option value="LAND">LAND</option>
-                        {tel.flight_mode && !["LOITER", "ALT_HOLD", "GUIDED", "RTL", "LAND"].includes(tel.flight_mode) &&
-                            <option value={tel.flight_mode}>{tel.flight_mode}</option>
-                        }
-                    </select>
+                    {(() => {
+                        const rawMode = (tel.flight_mode || '').toUpperCase().replace(/[-\s]+/g, '_');
+                        const modeAliases = {
+                            HOLD: 'LOITER',
+                            POSHOLD: 'LOITER',
+                            POSITION: 'LOITER',
+                            POSCTL: 'LOITER',
+                            ALTCTL: 'ALT_HOLD',
+                            ALTHOLD: 'ALT_HOLD',
+                            ALTITUDE: 'ALT_HOLD',
+                            OFFBOARD: 'GUIDED',
+                            RETURN: 'RTL',
+                            RETURN_TO_LAUNCH: 'RTL',
+                        };
+                        const displayMode = modeAliases[rawMode] || tel.flight_mode || '';
+                        const standardModes = ['LOITER', 'ALT_HOLD', 'GUIDED', 'RTL', 'LAND'];
+                        return (
+                            <select
+                                value={displayMode}
+                                onChange={(e) => requestCommand(CommandAction.SET_MODE, { mode: e.target.value })}
+                                style={{
+                                    background: 'transparent',
+                                    color: 'inherit',
+                                    border: '1px solid var(--border)',
+                                    borderRadius: '4px',
+                                    fontSize: '10px',
+                                    fontWeight: 'bold',
+                                    outline: 'none',
+                                    padding: '2px 4px',
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                {!displayMode && <option value="" disabled>---</option>}
+                                <option value="LOITER">LOITER</option>
+                                <option value="ALT_HOLD">ALT_HOLD</option>
+                                <option value="GUIDED">GUIDED</option>
+                                <option value="RTL">RTL</option>
+                                <option value="LAND">LAND</option>
+                                {displayMode && !standardModes.includes(displayMode) &&
+                                    <option value={displayMode}>{displayMode}</option>
+                                }
+                            </select>
+                        );
+                    })()}
                  </div>
                 <div className={`hud-mode-pill ${indoorMode ? 'warning-bg' : 'primary-bg'}`}>
                    {indoorMode ? 'INDOOR' : 'OUTDOOR'}
