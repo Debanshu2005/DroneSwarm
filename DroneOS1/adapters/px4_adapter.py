@@ -203,7 +203,16 @@ class PX4FlightController(IFlightController):
             return True
         except Exception as e:
             if "TIMEOUT" in str(e):
-                logger.warning("MAVSDK timed out on ARM, assuming success (ArduPilot compatibility)")
+                for _ in range(15):
+                    t = await self.get_telemetry()
+                    if t.armed_state == "ARMED":
+                        logger.warning("MAVSDK timed out on ARM, but telemetry confirms ARMED (ArduPilot compatibility)")
+                        return True
+                    await asyncio.sleep(0.1)
+                t = await self.get_telemetry()
+                if t.armed_state == "DISARMED":
+                    raise RuntimeError("Pixhawk did not arm: MAVSDK timed out while telemetry remained DISARMED")
+                logger.warning("MAVSDK timed out on ARM with armed_state unknown, assuming success (ArduPilot compatibility)")
                 return True
             if "ActionError" in str(type(e)):
                 raise RuntimeError(f"Pixhawk rejected ARM request: {e}")
@@ -225,10 +234,22 @@ class PX4FlightController(IFlightController):
         self._stop_mode_keepalive()
         
         telemetry = await self.get_telemetry()
+        if telemetry.armed_state == "DISARMED":
+            raise RuntimeError("Cannot takeoff: vehicle is DISARMED.")
         
         if telemetry.gps_valid:
             try:
-                await self.client.action.set_takeoff_altitude(altitude)
+                mode_upper = (telemetry.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
+                if mode_upper not in ("GUIDED", "OFFBOARD", "TAKEOFF", "AUTO_TAKEOFF"):
+                    try:
+                        await self.set_mode("GUIDED")
+                    except Exception as mode_err:
+                        logger.warning(f"Pre-takeoff GUIDED mode switch failed (continuing to takeoff): {mode_err}")
+                    self._stop_mode_keepalive()
+                try:
+                    await self.client.action.set_takeoff_altitude(altitude)
+                except Exception as alt_err:
+                    logger.warning(f"set_takeoff_altitude({altitude}) failed (continuing to takeoff): {alt_err}")
                 await self.client.action.takeoff()
                 return True
             except Exception as e:
