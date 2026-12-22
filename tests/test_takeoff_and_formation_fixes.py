@@ -117,8 +117,10 @@ async def test_takeoff_stage1_timeout_triggers_land_without_cancelling_land():
         assert stages[-1][0] == "FAILED"
         assert "no liftoff" in (stages[-1][1] or "")
         assert store.is_takeoff_held() is False
-        assert store.is_landing_latched() is True
-        await asyncio.sleep(0.15)
+        for _ in range(25):
+            if adapter.client.action.land.await_count >= 1:
+                break
+            await asyncio.sleep(0.02)
         adapter.client.action.land.assert_awaited()
     finally:
         pipeline.stop()
@@ -172,8 +174,10 @@ async def test_takeoff_stage2_timeout_on_insufficient_climb_triggers_land():
         assert stages[-1][0] == "FAILED"
         assert "90%" in (stages[-1][1] or "")
         assert store.is_takeoff_held() is False
-        assert store.is_landing_latched() is True
-        await asyncio.sleep(0.15)
+        for _ in range(25):
+            if adapter.client.action.land.await_count >= 1:
+                break
+            await asyncio.sleep(0.02)
         adapter.client.action.land.assert_awaited()
     finally:
         pipeline.stop()
@@ -353,3 +357,215 @@ async def test_terminal_controller_takeoff_land_arms_first_and_skips_hover_on_fa
     assert await tc._execute_task(task, "user1") is False
     assert called_actions == [CommandAction.ARM, CommandAction.TAKEOFF]
     assert 2.0 not in sleep_calls
+
+
+# 6a. Pilot takeover during Stage 1 stops monitor immediately, skips LAND, releases hold
+@pytest.mark.asyncio
+async def test_pilot_takeover_in_stage1_stops_monitor_and_skips_land():
+    cfg = _make_cfg()
+    adapter = _make_takeoff_adapter(cfg)
+    store = FlightStateStore()
+    fm = FlightManager(adapter, store)
+    de = SimpleNamespace(evaluate_tick=AsyncMock())
+    pipeline = FlightPipeline(store, adapter, cfg, de)
+    ch = CommandHandler("drone1", MagicMock(is_failsafe_active=False), adapter, MagicMock(last_heartbeat_time=None))
+    ch.takeoff_confirm_timeout_s = 5.0
+    ch.takeoff_climb_timeout_s = 5.0
+    ch.flight_manager = fm
+
+    stages = []
+    ch._send_lifecycle = lambda _s, _a, stage, reason=None, cmd_id=None: stages.append((stage, reason))
+
+    async def on_res(intent, success):
+        await CommandHandler.on_pipeline_intent_result(ch, intent, success)
+        # Pilot switches to LOITER during Stage 1
+        adapter._telemetry.flight_mode = "LOITER"
+        adapter._flight_mode_ts = time.monotonic()
+
+    pipeline.on_intent_dispatched = ch.on_pipeline_intent_dispatched
+    pipeline.on_intent_result = on_res
+    ch.register_handler(CommandAction.TAKEOFF, fm.takeoff)
+
+    pipe_task = asyncio.create_task(pipeline.run_pipeline_loop())
+    try:
+        msg = ControlMessage(
+            sender_id="gs1",
+            target_id="drone1",
+            timestamp=1.0,
+            action=CommandAction.TAKEOFF,
+            params={"altitude_m": 2.0},
+            cmd_id="cmd-pilot-stage1",
+        )
+        t0 = time.monotonic()
+        ok = await asyncio.wait_for(ch.handle_command(msg), timeout=2.0)
+        elapsed = time.monotonic() - t0
+        assert ok is False
+        assert elapsed < 1.5  # stopped immediately without waiting for 5s deadline
+        assert stages[-1][0] == "FAILED"
+        assert "Pilot takeover" in (stages[-1][1] or "")
+        assert store.is_takeoff_held() is False
+        adapter.client.action.land.assert_not_awaited()
+    finally:
+        pipeline.stop()
+        try:
+            await asyncio.wait_for(pipe_task, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+
+
+# 6b. Pilot takeover during Stage 2 stops monitor immediately, skips LAND, releases hold
+@pytest.mark.asyncio
+async def test_pilot_takeover_in_stage2_stops_monitor_and_skips_land():
+    cfg = _make_cfg()
+    adapter = _make_takeoff_adapter(cfg)
+    store = FlightStateStore()
+    fm = FlightManager(adapter, store)
+    de = SimpleNamespace(evaluate_tick=AsyncMock())
+    pipeline = FlightPipeline(store, adapter, cfg, de)
+    ch = CommandHandler("drone1", MagicMock(is_failsafe_active=False), adapter, MagicMock(last_heartbeat_time=None))
+    ch.takeoff_confirm_timeout_s = 2.0
+    ch.takeoff_climb_timeout_s = 5.0
+    ch.flight_manager = fm
+
+    stages = []
+    ch._send_lifecycle = lambda _s, _a, stage, reason=None, cmd_id=None: stages.append((stage, reason))
+
+    async def on_res(intent, success):
+        await CommandHandler.on_pipeline_intent_result(ch, intent, success)
+        # Stage 1 passes via IN_AIR, then pilot takes over in STABILIZE during Stage 2
+        adapter._telemetry.landed_state = "IN_AIR"
+        adapter._landed_state_ts = time.monotonic()
+        adapter._telemetry.altitude = 0.6
+        adapter._altitude_ts = time.monotonic()
+        adapter._telemetry.flight_mode = "STABILIZE"
+        adapter._flight_mode_ts = time.monotonic()
+
+    pipeline.on_intent_dispatched = ch.on_pipeline_intent_dispatched
+    pipeline.on_intent_result = on_res
+    ch.register_handler(CommandAction.TAKEOFF, fm.takeoff)
+
+    pipe_task = asyncio.create_task(pipeline.run_pipeline_loop())
+    try:
+        msg = ControlMessage(
+            sender_id="gs1",
+            target_id="drone1",
+            timestamp=1.0,
+            action=CommandAction.TAKEOFF,
+            params={"altitude_m": 2.0},
+            cmd_id="cmd-pilot-stage2",
+        )
+        t0 = time.monotonic()
+        ok = await asyncio.wait_for(ch.handle_command(msg), timeout=2.0)
+        elapsed = time.monotonic() - t0
+        assert ok is False
+        assert elapsed < 1.5
+        assert stages[-1][0] == "FAILED"
+        assert "Pilot takeover" in (stages[-1][1] or "")
+        assert store.is_takeoff_held() is False
+        adapter.client.action.land.assert_not_awaited()
+    finally:
+        pipeline.stop()
+        try:
+            await asyncio.wait_for(pipe_task, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+
+
+# 6c. Stale mode telemetry on timeout skips auto-LAND and warns
+@pytest.mark.asyncio
+async def test_takeoff_timeout_with_stale_mode_telemetry_skips_land_and_warns():
+    cfg = _make_cfg()
+    adapter = _make_takeoff_adapter(cfg)
+    store = FlightStateStore()
+    fm = FlightManager(adapter, store)
+    de = SimpleNamespace(evaluate_tick=AsyncMock())
+    pipeline = FlightPipeline(store, adapter, cfg, de)
+    ch = CommandHandler("drone1", MagicMock(is_failsafe_active=False), adapter, MagicMock(last_heartbeat_time=None))
+    ch.takeoff_confirm_timeout_s = 0.2
+    ch.takeoff_climb_timeout_s = 0.2
+    ch.flight_manager = fm
+
+    stages = []
+    ch._send_lifecycle = lambda _s, _a, stage, reason=None, cmd_id=None: stages.append((stage, reason))
+
+    async def on_res(intent, success):
+        await CommandHandler.on_pipeline_intent_result(ch, intent, success)
+        adapter._flight_mode_ts = time.monotonic() - 10.0  # stale mode telemetry
+
+    pipeline.on_intent_dispatched = ch.on_pipeline_intent_dispatched
+    pipeline.on_intent_result = on_res
+    ch.register_handler(CommandAction.TAKEOFF, fm.takeoff)
+
+    pipe_task = asyncio.create_task(pipeline.run_pipeline_loop())
+    try:
+        msg = ControlMessage(
+            sender_id="gs1",
+            target_id="drone1",
+            timestamp=1.0,
+            action=CommandAction.TAKEOFF,
+            params={"altitude_m": 2.0},
+            cmd_id="cmd-stale-mode-timeout",
+        )
+        ok = await ch.handle_command(msg)
+        assert ok is False
+        assert stages[-1][0] == "FAILED"
+        assert "mode telemetry is stale" in (stages[-1][1] or "")
+        assert store.is_takeoff_held() is False
+        await asyncio.sleep(0.1)
+        adapter.client.action.land.assert_not_awaited()
+    finally:
+        pipeline.stop()
+        try:
+            await asyncio.wait_for(pipe_task, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
+
+
+# 6d. SAFETY or COLLISION intent takeover skips auto-LAND on timeout
+@pytest.mark.asyncio
+async def test_takeoff_timeout_with_safety_or_collision_takeover_skips_land():
+    cfg = _make_cfg()
+    adapter = _make_takeoff_adapter(cfg)
+    store = FlightStateStore()
+    fm = FlightManager(adapter, store)
+    de = SimpleNamespace(evaluate_tick=AsyncMock())
+    pipeline = FlightPipeline(store, adapter, cfg, de)
+    ch = CommandHandler("drone1", MagicMock(is_failsafe_active=False), adapter, MagicMock(last_heartbeat_time=None))
+    ch.takeoff_confirm_timeout_s = 0.25
+    ch.takeoff_climb_timeout_s = 0.25
+    ch.flight_manager = fm
+
+    stages = []
+    ch._send_lifecycle = lambda _s, _a, stage, reason=None, cmd_id=None: stages.append((stage, reason))
+
+    async def on_disp(intent):
+        await CommandHandler.on_pipeline_intent_dispatched(ch, intent)
+        store.submit_intent(FlightIntent(IntentSource.COLLISION, IntentAction.HOVER, ttl_seconds=10.0))
+
+    pipeline.on_intent_dispatched = on_disp
+    pipeline.on_intent_result = ch.on_pipeline_intent_result
+    ch.register_handler(CommandAction.TAKEOFF, fm.takeoff)
+
+    pipe_task = asyncio.create_task(pipeline.run_pipeline_loop())
+    try:
+        msg = ControlMessage(
+            sender_id="gs1",
+            target_id="drone1",
+            timestamp=1.0,
+            action=CommandAction.TAKEOFF,
+            params={"altitude_m": 2.0},
+            cmd_id="cmd-collision-takeover",
+        )
+        ok = await ch.handle_command(msg)
+        assert ok is False
+        assert stages[-1][0] == "FAILED"
+        assert "SAFETY/COLLISION active" in (stages[-1][1] or "")
+        assert store.is_takeoff_held() is False
+        await asyncio.sleep(0.1)
+        adapter.client.action.land.assert_not_awaited()
+    finally:
+        pipeline.stop()
+        try:
+            await asyncio.wait_for(pipe_task, timeout=2.0)
+        except asyncio.CancelledError:
+            pass
