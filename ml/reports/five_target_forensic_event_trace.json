@@ -133,11 +133,11 @@
         "drone4"
       ],
       "local_tracks": [
-        "drone4:drone4-g0001"
+        "drone4:drone4-s1-g0001"
       ],
       "gfs_status": "GLOBAL_OBJECT",
-      "gfs_global_id": "G-c2130127",
-      "phoneos_status": "G-c2130127",
+      "gfs_global_id": "G-8b0650d3",
+      "phoneos_status": "G-8b0650d3",
       "root_cause": "CONFIRMED_GLOBAL"
     },
     {
@@ -149,11 +149,11 @@
         "drone4"
       ],
       "local_tracks": [
-        "drone4:drone4-g0002"
+        "drone4:drone4-s1-g0002"
       ],
       "gfs_status": "GLOBAL_OBJECT",
-      "gfs_global_id": "G-56b04f87",
-      "phoneos_status": "G-56b04f87",
+      "gfs_global_id": "G-18fff95c",
+      "phoneos_status": "G-18fff95c",
       "root_cause": "CONFIRMED_GLOBAL"
     },
     {
@@ -167,12 +167,12 @@
         "drone3"
       ],
       "local_tracks": [
-        "drone2:drone2-g0001",
-        "drone3:drone3-g0001"
+        "drone2:drone2-s1-g0001",
+        "drone3:drone3-s1-g0001"
       ],
       "gfs_status": "GLOBAL_OBJECT",
-      "gfs_global_id": "G-b9db4dc1",
-      "phoneos_status": "G-b9db4dc1",
+      "gfs_global_id": "G-e95a6c92",
+      "phoneos_status": "G-e95a6c92",
       "root_cause": "CONFIRMED_GLOBAL"
     },
     {
@@ -184,11 +184,11 @@
         "drone1"
       ],
       "local_tracks": [
-        "drone1:drone1-g0002"
+        "drone1:drone1-s1-g0002"
       ],
       "gfs_status": "GLOBAL_OBJECT",
-      "gfs_global_id": "G-31cbd591",
-      "phoneos_status": "G-31cbd591",
+      "gfs_global_id": "G-50b205b9",
+      "phoneos_status": "G-50b205b9",
       "root_cause": "CONFIRMED_GLOBAL"
     },
     {
@@ -200,11 +200,11 @@
         "drone1"
       ],
       "local_tracks": [
-        "drone1:drone1-g0001"
+        "drone1:drone1-s1-g0001"
       ],
       "gfs_status": "GLOBAL_OBJECT",
-      "gfs_global_id": "G-9444d3ab",
-      "phoneos_status": "G-9444d3ab",
+      "gfs_global_id": "G-352465d0",
+      "phoneos_status": "G-352465d0",
       "root_cause": "CONFIRMED_GLOBAL"
     }
   ],

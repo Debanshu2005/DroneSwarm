@@ -60,15 +60,29 @@ class CommandHandler:
                 self.flight_manager.state_store.set_takeoff_hold(command_id)
             self._send_lifecycle(pending["sender_id"], pending["action"], "AIRSIM_DISPATCHED", cmd_id=pending["cmd_id"])
 
+    async def _trigger_takeoff_timeout_land(self, command_id: str) -> None:
+        if self.flight_manager is None:
+            return
+        self.flight_manager.state_store.clear_takeoff_hold(command_id)
+        try:
+            await self.flight_manager.land()
+        except Exception as e:
+            logger.error("Failed to trigger fallback LAND after takeoff timeout: %s", e)
+
     async def _monitor_takeoff_liftoff(self, command_id: str, pending: Dict[str, Any], target_alt: float, pre_alt: Optional[float]) -> None:
         import asyncio
-        timeout_s = float(getattr(self, "takeoff_confirm_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_confirm_timeout_s", 8.0)))
-        deadline = time.monotonic() + timeout_s
+        stage1_timeout_s = float(getattr(self, "takeoff_confirm_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_confirm_timeout_s", 8.0)))
+        stage2_timeout_s = float(getattr(self, "takeoff_climb_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_climb_timeout_s", 25.0)))
         dispatch_ts = float(pending.get("dispatched_ts") or time.monotonic())
+        overall_deadline = dispatch_ts + 42.0
+        stage1_deadline = min(time.monotonic() + stage1_timeout_s, overall_deadline)
         min_rise = min(0.4, max(0.15, 0.35 * float(target_alt or 1.0)))
+        target_climb_alt = 0.9 * float(target_alt or 1.0)
         reported_taking_off = False
+        liftoff_detected = False
         try:
-            while time.monotonic() < deadline:
+            # Stage 1: detect liftoff within 8s deadline
+            while time.monotonic() < stage1_deadline:
                 if command_id not in self._pending_pipeline_commands:
                     return
                 fc = self.flight_controller
@@ -83,9 +97,8 @@ class CommandHandler:
                     and (not callable(is_fresh_fn) or is_fresh_fn(landed_ts))
                 )
                 if landed == "IN_AIR" and landed_fresh:
-                    if not pending["future"].done():
-                        pending["future"].set_result(True)
-                    return
+                    liftoff_detected = True
+                    break
                 if landed == "TAKING_OFF" and landed_fresh and not reported_taking_off:
                     reported_taking_off = True
                     logger.info("Takeoff progress: FC reported TAKING_OFF (awaiting IN_AIR or climb)")
@@ -98,17 +111,49 @@ class CommandHandler:
                     and (not callable(is_fresh_fn) or is_fresh_fn(alt_ts))
                 )
                 if pre_alt is not None and alt is not None and alt_fresh and (alt - pre_alt) >= min_rise:
+                    liftoff_detected = True
+                    break
+                await asyncio.sleep(0.1)
+
+            if not liftoff_detected:
+                if pre_alt is None:
+                    pending["failure_reason"] = (
+                        "Takeoff acknowledged by FC, but no fresh post-dispatch IN_AIR "
+                        "or valid altitude baseline/climb was observed within deadline."
+                    )
+                else:
+                    pending["failure_reason"] = "Takeoff acknowledged by FC, but no liftoff (IN_AIR) or climb observed within deadline."
+                await self._trigger_takeoff_timeout_land(command_id)
+                if not pending["future"].done():
+                    pending["future"].set_result(False)
+                return
+
+            # Stage 2: keep takeoff hold until relative altitude reaches 90% of target
+            stage2_deadline = min(time.monotonic() + stage2_timeout_s, overall_deadline)
+            while time.monotonic() < stage2_deadline:
+                if command_id not in self._pending_pipeline_commands:
+                    return
+                fc = self.flight_controller
+                t = await fc.get_telemetry()
+                is_fresh_fn = getattr(fc, "_is_fresh", None)
+                alt = getattr(t, "altitude", None)
+                alt_ts = getattr(fc, "_altitude_ts", None)
+                alt_fresh = (
+                    isinstance(alt_ts, (int, float))
+                    and alt_ts > dispatch_ts
+                    and (not callable(is_fresh_fn) or is_fresh_fn(alt_ts))
+                )
+                if alt is not None and alt_fresh and float(alt) >= target_climb_alt:
                     if not pending["future"].done():
                         pending["future"].set_result(True)
                     return
                 await asyncio.sleep(0.1)
-            if pre_alt is None:
-                pending["failure_reason"] = (
-                    "Takeoff acknowledged by FC, but no fresh post-dispatch IN_AIR "
-                    "or valid altitude baseline/climb was observed within deadline."
-                )
-            else:
-                pending["failure_reason"] = "Takeoff acknowledged by FC, but no liftoff (IN_AIR) or climb observed within deadline."
+
+            pending["failure_reason"] = (
+                f"Takeoff lifted off, but relative altitude did not reach 90% of target "
+                f"({target_climb_alt:.2f}m) within deadline."
+            )
+            await self._trigger_takeoff_timeout_land(command_id)
             if not pending["future"].done():
                 pending["future"].set_result(False)
         except asyncio.CancelledError:

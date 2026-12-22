@@ -47,6 +47,9 @@ class PX4FlightController(IFlightController):
         self._flight_mode_ts = 0.0
         self._landed_state_ts = 0.0
         self._altitude_ts = 0.0
+        self._gps_info_ts = 0.0
+        self._health_ts = 0.0
+        self._gps_fix_type: Optional[str] = None
         self._fc_target_system: Optional[int] = None
         self._fc_target_component: Optional[int] = None
         self._autopilot_type: Optional[str] = None
@@ -56,6 +59,7 @@ class PX4FlightController(IFlightController):
         self._fc_identity_ambiguous = False
 
     _ARDUPILOT_COPTER_MAV_TYPES = frozenset({2, 3, 4, 13, 14, 15, 29})
+    _GPS_3D_OR_BETTER_FIXES = frozenset({"FIX_3D", "FIX_DGPS", "RTK_FLOAT", "RTK_FIXED"})
 
     @staticmethod
     def _is_fresh(ts: float, max_age_s: float = 3.0) -> bool:
@@ -68,6 +72,9 @@ class PX4FlightController(IFlightController):
         self._flight_mode_ts = 0.0
         self._landed_state_ts = 0.0
         self._altitude_ts = 0.0
+        self._gps_info_ts = 0.0
+        self._health_ts = 0.0
+        self._gps_fix_type = None
         self._fc_target_system = None
         self._fc_target_component = None
         self._autopilot_type = None
@@ -435,79 +442,46 @@ class PX4FlightController(IFlightController):
         if telemetry.armed_state != "ARMED":
             raise RuntimeError(f"Cannot takeoff: vehicle is not ARMED (armed_state={telemetry.armed_state}).")
         
-        if telemetry.gps_valid:
-            try:
-                mode_upper = (telemetry.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
-                if mode_upper not in ("GUIDED", "OFFBOARD", "TAKEOFF", "AUTO_TAKEOFF") or not self._is_fresh(self._flight_mode_ts):
-                    await self.set_mode("GUIDED")
-                    self._stop_mode_keepalive()
-                if seq != self._cmd_seq:
-                    logger.warning("Takeoff aborted: superseded before NAV_TAKEOFF")
-                    return False
-                # Ensure MAVSDK Offboard sender is stopped so zero-velocity setpoints cannot override Guided takeoff.
-                await self._stop_offboard_strict()
-                await self.client.action.set_takeoff_altitude(altitude)
-                if seq != self._cmd_seq:
-                    logger.warning("Takeoff aborted: superseded before action.takeoff()")
-                    return False
-                await self.client.action.takeoff()
-                return True
-            except Exception as e:
-                if "ActionError" in str(type(e)):
-                    raise RuntimeError(f"Pixhawk rejected TAKEOFF request: {e}")
-                raise RuntimeError(f"PX4 Takeoff failed: {e}")
-        elif telemetry.local_pos_valid:
-            logger.info("No GPS lock. Using Offboard mode for Optical Flow takeoff.")
-            try:
-                # Need to use offboard mode to take off without GPS
-                # Start offboard with 0 velocity
-                await self.client.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
+        has_fresh_3d_gps = (
+            bool(telemetry.gps_valid)
+            and self._is_fresh(self._gps_info_ts)
+            and self._gps_fix_type in self._GPS_3D_OR_BETTER_FIXES
+        )
+        has_fresh_local_pos = (
+            bool(telemetry.local_pos_valid)
+            and self._is_fresh(self._health_ts)
+        )
+        if not (has_fresh_3d_gps or has_fresh_local_pos):
+            if self._gps_fix_type == "FIX_2D":
+                raise RuntimeError(
+                    "Cannot takeoff: 2D GPS fix is insufficient (fresh 3D GPS fix or fresh valid local position required)."
                 )
-                await self.client.offboard.start()
-                self._offboard_active = True
-                
-                # Command upward velocity (-Z in NED frame)
-                await self.client.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, -1.0, 0.0)
-                )
-                
-                # Wait until we reach the requested target altitude
-                start_alt = telemetry.altitude if telemetry.altitude is not None else 0.0
-                target_alt = start_alt + altitude
-                reached_target = False
-                
-                for _ in range(150): # timeout after 15s
-                    if seq != self._cmd_seq:
-                        await self._stop_offboard_strict()
-                        return False
-                    await asyncio.sleep(0.1)
-                    current_telemetry = await self.get_telemetry()
-                    current_alt = current_telemetry.altitude if current_telemetry.altitude is not None else 0.0
-                    if current_alt >= target_alt - 0.2:
-                        reached_target = True
-                        break
-                        
-                if not reached_target:
-                    try:
-                        await self._stop_offboard_strict()
-                    except Exception:
-                        pass
-                    raise RuntimeError("Offboard Optical Flow Takeoff timed out below target altitude.")
-                # Hover in place
-                await self.client.offboard.set_velocity_body(
-                    VelocityBodyYawspeed(0.0, 0.0, 0.0, 0.0)
-                )
-                return True
-            except Exception as e:
-                logger.error(f"Offboard takeoff failed: {e}")
-                try:
-                    await self._stop_offboard_strict()
-                except Exception:
-                    pass
-                raise RuntimeError(f"Offboard Optical Flow Takeoff failed: {e}")
-        else:
-            raise RuntimeError("Cannot takeoff: Neither GPS nor Local Position (Optical Flow) is valid.")
+            raise RuntimeError(
+                "Cannot takeoff: neither a fresh 3D GPS fix nor a fresh valid local position (EKF) is available."
+            )
+
+        try:
+            mode_upper = (telemetry.flight_mode or "").upper().replace("-", "_").replace(" ", "_")
+            if mode_upper not in ("GUIDED", "OFFBOARD", "TAKEOFF", "AUTO_TAKEOFF") or not self._is_fresh(self._flight_mode_ts):
+                await self.set_mode("GUIDED")
+                self._stop_mode_keepalive()
+            if seq != self._cmd_seq:
+                logger.warning("Takeoff aborted: superseded before NAV_TAKEOFF")
+                return False
+            # Ensure MAVSDK Offboard sender is stopped so zero-velocity setpoints cannot override Guided takeoff.
+            await self._stop_offboard_strict()
+            await self.client.action.set_takeoff_altitude(altitude)
+            if seq != self._cmd_seq:
+                logger.warning("Takeoff aborted: superseded before action.takeoff()")
+                return False
+            await self.client.action.takeoff()
+            return True
+        except Exception as e:
+            status_text = getattr(self._telemetry, "status_text", None)
+            status_hint = f" (FC status: {status_text})" if status_text else ""
+            if "ActionError" in str(type(e)):
+                raise RuntimeError(f"Pixhawk rejected TAKEOFF request: {e}{status_hint}")
+            raise RuntimeError(f"PX4 Takeoff failed: {e}{status_hint}")
 
     async def land(self) -> bool:
         if not self._connected: return False
@@ -1085,7 +1059,10 @@ class PX4FlightController(IFlightController):
                 async for gps_info in self.client.telemetry.gps_info():
                     self._mark_telemetry_fresh()
                     self._gps_info_received = True
-                    self._telemetry.gps_valid = gps_info.fix_type.name in ["FIX_2D", "FIX_3D", "FIX_DGPS", "RTK_FLOAT", "RTK_FIXED"]
+                    self._gps_info_ts = time.monotonic()
+                    fix_name = getattr(gps_info.fix_type, "name", str(gps_info.fix_type))
+                    self._gps_fix_type = fix_name
+                    self._telemetry.gps_valid = fix_name in ["FIX_2D", "FIX_3D", "FIX_DGPS", "RTK_FLOAT", "RTK_FIXED"]
                     num_sat = getattr(gps_info, "num_satellites", None)
                     if isinstance(num_sat, int) and not isinstance(num_sat, bool) and num_sat >= 0:
                         self._telemetry.satellites = num_sat
@@ -1159,6 +1136,7 @@ class PX4FlightController(IFlightController):
             try:
                 async for health in self.client.telemetry.health():
                     self._mark_telemetry_fresh()
+                    self._health_ts = time.monotonic()
                     self._telemetry.health_all_ok = (
                         health.is_gyrometer_calibration_ok and
                         health.is_accelerometer_calibration_ok and
