@@ -36,6 +36,8 @@ async def test_takeoff_propagates_denied_offboard_stop_without_calling_takeoff()
     adapter._armed_ts = time.monotonic()
     adapter._flight_mode_ts = time.monotonic()
     adapter._altitude_ts = time.monotonic()
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -63,6 +65,8 @@ async def test_takeoff_propagates_altitude_setup_failure_without_calling_takeoff
     adapter._armed_ts = time.monotonic()
     adapter._flight_mode_ts = time.monotonic()
     adapter._altitude_ts = time.monotonic()
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -113,6 +117,8 @@ async def test_acknowledged_takeoff_with_no_climb_fails_in_real_pipeline():
     adapter._armed_ts = time.monotonic()
     adapter._flight_mode_ts = time.monotonic()
     adapter._altitude_ts = time.monotonic()
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -271,6 +277,8 @@ async def test_taking_off_at_zero_climb_does_not_confirm_liftoff():
     adapter._altitude_ts = time.monotonic()
     adapter._altitude_ts = time.monotonic()
     adapter._landed_state_ts = time.monotonic()
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -388,6 +396,8 @@ async def test_missing_altitude_baseline_never_uses_zero():
     # Missing pre-dispatch altitude baseline (_altitude_ts == 0.0, altitude is None)
     adapter._altitude_ts = 0.0
     adapter._landed_state_ts = 0.0
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -448,6 +458,8 @@ async def test_failed_offboard_probe_requires_stop_before_takeoff():
     adapter._armed_ts = time.monotonic()
     adapter._flight_mode_ts = time.monotonic()
     adapter._altitude_ts = time.monotonic()
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -553,6 +565,8 @@ async def test_queued_mission_and_formation_held_during_liftoff_monitoring():
     adapter._altitude_ts = time.monotonic()
     adapter._altitude_ts = time.monotonic()
     adapter._landed_state_ts = time.monotonic()
+    adapter._gps_fix_type = "FIX_3D"
+    adapter._gps_info_ts = time.monotonic()
     adapter._telemetry.gps_valid = True
     adapter._telemetry.armed_state = "ARMED"
     adapter._telemetry.flight_mode = "GUIDED"
@@ -605,9 +619,16 @@ async def test_queued_mission_and_formation_held_during_liftoff_monitoring():
         assert store.is_takeoff_held() is True
         goto_mock.assert_not_awaited()
 
-        # Now deliver fresh post-dispatch IN_AIR -> liftoff confirms & hold releases
+        # IN_AIR alone must NOT release takeoff_hold; altitude must reach 90% of target (1.8m)
         adapter._telemetry.landed_state = "IN_AIR"
         adapter._landed_state_ts = time.monotonic()
+        await asyncio.sleep(0.15)
+        assert store.is_takeoff_held() is True
+        goto_mock.assert_not_awaited()
+
+        # Now deliver relative altitude >= 90% of target (1.85m >= 1.80m) -> hold releases
+        adapter._telemetry.altitude = 1.85
+        adapter._altitude_ts = time.monotonic()
         assert await asyncio.wait_for(t_task, timeout=2.0) is True
         assert store.is_takeoff_held() is False
 

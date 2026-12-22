@@ -38,6 +38,14 @@ class FlightManager:
 
     async def takeoff(self, params: Dict[str, Any] = None) -> bool:
         self.state_store.clear_landing_latch()
+        self.formation_params = None
+        if self.mission_manager is not None:
+            try:
+                self.mission_manager.abort_mission()
+            except Exception:
+                pass
+        self.state_store.clear_intent(IntentSource.FORMATION)
+        self.state_store.clear_intent(IntentSource.MISSION)
         altitude = getattr(self.fc.config, "takeoff_altitude", 5.0) if hasattr(self.fc, "config") else 5.0
         if params and "altitude_m" in params:
             try:

@@ -94,30 +94,34 @@ class TerminalController:
                 logger.warning(f"Task {task.action} failed, aborting sequence.")
                 break
 
+    async def _ensure_armed(self, sender_id: str) -> bool:
+        telemetry = await self.flight_controller.get_telemetry()
+        if getattr(telemetry, 'armed_state', None) == "ARMED":
+            return True
+        arm_msg = ControlMessage(
+            action=CommandAction.ARM,
+            params={},
+            sender_id=sender_id,
+            timestamp=time.time()
+        )
+        arm_success = await self.command_handler.handle_command(arm_msg)
+        if not arm_success:
+            return False
+
+        start_time = time.monotonic()
+        while True:
+            if time.monotonic() - start_time > getattr(self, 'ARM_TIMEOUT', 10.0):
+                logger.warning("Timed out waiting for armed_state confirmation after ARM.")
+                return False
+            telemetry = await self.flight_controller.get_telemetry()
+            if getattr(telemetry, 'armed_state', None) == "ARMED":
+                return True
+            await asyncio.sleep(0.5)
+
     async def _execute_task(self, task: ParsedTask, sender_id: str) -> bool:
         if task.action == TaskAction.TAKEOFF:
-            # Check if we need to auto-arm
-            telemetry = await self.flight_controller.get_telemetry()
-            if getattr(telemetry, 'armed_state', None) != "ARMED":
-                arm_msg = ControlMessage(
-                    action=CommandAction.ARM,
-                    params={},
-                    sender_id=sender_id,
-                    timestamp=time.time()
-                )
-                arm_success = await self.command_handler.handle_command(arm_msg)
-                if not arm_success:
-                    return False
-
-                start_time = time.monotonic()
-                while True:
-                    if time.monotonic() - start_time > getattr(self, 'ARM_TIMEOUT', 10.0):
-                        logger.warning("Timed out waiting for armed_state confirmation after ARM.")
-                        return False
-                    telemetry = await self.flight_controller.get_telemetry()
-                    if getattr(telemetry, 'armed_state', None) == "ARMED":
-                        break
-                    await asyncio.sleep(0.5)
+            if not await self._ensure_armed(sender_id):
+                return False
             
             msg = ControlMessage(
                 action=CommandAction.TAKEOFF,
@@ -300,6 +304,8 @@ class TerminalController:
             return await self.command_handler.handle_command(hover_msg)
             
         elif task.action == TaskAction.TAKEOFF_LAND:
+            if not await self._ensure_armed(sender_id):
+                return False
             target_alt = task.params.get("h", 5.0)
             msg1 = ControlMessage(
                 action=CommandAction.TAKEOFF,

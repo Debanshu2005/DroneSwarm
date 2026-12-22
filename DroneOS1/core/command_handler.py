@@ -60,20 +60,94 @@ class CommandHandler:
                 self.flight_manager.state_store.set_takeoff_hold(command_id)
             self._send_lifecycle(pending["sender_id"], pending["action"], "AIRSIM_DISPATCHED", cmd_id=pending["cmd_id"])
 
+    def _is_fc_attr_fresh(self, ts_attr: str, value_present: bool) -> bool:
+        fc = self.flight_controller
+        ts = getattr(fc, ts_attr, None)
+        is_fresh_fn = getattr(fc, "_is_fresh", None)
+        if ts is None:
+            return bool(value_present)
+        if callable(is_fresh_fn):
+            return bool(is_fresh_fn(ts))
+        return isinstance(ts, (int, float)) and ts > 0.0
+
+    def _has_safety_or_collision_takeover(self) -> bool:
+        if self.flight_manager is None:
+            return False
+        from DroneOS1.core.intents import IntentSource
+        intents = self.flight_manager.state_store.get_intents()
+        for src in (IntentSource.SAFETY, IntentSource.COLLISION):
+            intent = intents.get(src)
+            if intent is not None and not intent.is_expired():
+                return True
+        return False
+
+    async def _trigger_takeoff_timeout_land(self, command_id: str, pending: Dict[str, Any]) -> None:
+        if self.flight_manager is None:
+            return
+        self.flight_manager.state_store.clear_takeoff_hold(command_id)
+        if self._has_safety_or_collision_takeover():
+            logger.warning("Skipping auto-LAND after takeoff timeout: SAFETY/COLLISION intent has taken over.")
+            pending["failure_reason"] = f"{pending.get('failure_reason', 'Takeoff failed.')} (auto-LAND skipped: SAFETY/COLLISION active)"
+            return
+        try:
+            t = await self.flight_controller.get_telemetry()
+        except Exception as e:
+            logger.warning("Skipping auto-LAND after takeoff timeout: failed to read telemetry (%s).", e)
+            pending["failure_reason"] = f"{pending.get('failure_reason', 'Takeoff failed.')} (auto-LAND skipped: telemetry unavailable)"
+            return
+
+        mode_raw = getattr(t, "flight_mode", None)
+        mode_upper = (mode_raw or "").upper().replace("-", "_").replace(" ", "_")
+        mode_fresh = self._is_fc_attr_fresh("_flight_mode_ts", mode_raw not in (None, "", "disconnected"))
+        if not mode_fresh:
+            logger.warning("Skipping auto-LAND after takeoff timeout: flight mode telemetry is stale (%s).", mode_raw)
+            pending["failure_reason"] = f"{pending.get('failure_reason', 'Takeoff failed.')} (auto-LAND skipped: mode telemetry is stale)"
+            return
+        if mode_upper not in ("GUIDED", "OFFBOARD"):
+            logger.warning("Skipping auto-LAND after takeoff timeout: pilot takeover detected (mode=%s).", mode_raw)
+            pending["failure_reason"] = f"Pilot takeover detected during takeoff (flight mode changed to {mode_raw}); auto-LAND skipped."
+            return
+
+        armed_state = getattr(t, "armed_state", None)
+        armed_fresh = self._is_fc_attr_fresh("_armed_ts", armed_state is not None)
+        if not armed_fresh or armed_state != "ARMED":
+            logger.warning("Skipping auto-LAND after takeoff timeout: vehicle is not confirmed ARMED (armed=%s, fresh=%s).", armed_state, armed_fresh)
+            pending["failure_reason"] = f"{pending.get('failure_reason', 'Takeoff failed.')} (auto-LAND skipped: not confirmed ARMED)"
+            return
+
+        try:
+            await self.flight_manager.land()
+        except Exception as e:
+            logger.error("Failed to trigger fallback LAND after takeoff timeout: %s", e)
+
     async def _monitor_takeoff_liftoff(self, command_id: str, pending: Dict[str, Any], target_alt: float, pre_alt: Optional[float]) -> None:
         import asyncio
-        timeout_s = float(getattr(self, "takeoff_confirm_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_confirm_timeout_s", 8.0)))
-        deadline = time.monotonic() + timeout_s
+        stage1_timeout_s = float(getattr(self, "takeoff_confirm_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_confirm_timeout_s", 8.0)))
+        stage2_timeout_s = float(getattr(self, "takeoff_climb_timeout_s", getattr(getattr(self.flight_controller, "config", None), "takeoff_climb_timeout_s", 25.0)))
         dispatch_ts = float(pending.get("dispatched_ts") or time.monotonic())
+        overall_deadline = dispatch_ts + 42.0
+        stage1_deadline = min(time.monotonic() + stage1_timeout_s, overall_deadline)
         min_rise = min(0.4, max(0.15, 0.35 * float(target_alt or 1.0)))
+        target_climb_alt = 0.9 * float(target_alt or 1.0)
         reported_taking_off = False
+        liftoff_detected = False
         try:
-            while time.monotonic() < deadline:
+            # Stage 1: detect liftoff within 8s deadline
+            while time.monotonic() < stage1_deadline:
                 if command_id not in self._pending_pipeline_commands:
                     return
                 fc = self.flight_controller
                 t = await fc.get_telemetry()
                 is_fresh_fn = getattr(fc, "_is_fresh", None)
+
+                mode_raw = getattr(t, "flight_mode", None)
+                mode_upper = (mode_raw or "").upper().replace("-", "_").replace(" ", "_")
+                if self._is_fc_attr_fresh("_flight_mode_ts", mode_raw not in (None, "", "disconnected")) and mode_upper not in ("GUIDED", "OFFBOARD"):
+                    logger.warning("Pilot takeover detected during takeoff Stage 1 (mode=%s); stopping monitor.", mode_raw)
+                    pending["failure_reason"] = f"Pilot takeover detected during takeoff (flight mode changed to {mode_raw})."
+                    if not pending["future"].done():
+                        pending["future"].set_result(False)
+                    return
 
                 landed = getattr(t, "landed_state", None)
                 landed_ts = getattr(fc, "_landed_state_ts", None)
@@ -83,9 +157,8 @@ class CommandHandler:
                     and (not callable(is_fresh_fn) or is_fresh_fn(landed_ts))
                 )
                 if landed == "IN_AIR" and landed_fresh:
-                    if not pending["future"].done():
-                        pending["future"].set_result(True)
-                    return
+                    liftoff_detected = True
+                    break
                 if landed == "TAKING_OFF" and landed_fresh and not reported_taking_off:
                     reported_taking_off = True
                     logger.info("Takeoff progress: FC reported TAKING_OFF (awaiting IN_AIR or climb)")
@@ -98,17 +171,59 @@ class CommandHandler:
                     and (not callable(is_fresh_fn) or is_fresh_fn(alt_ts))
                 )
                 if pre_alt is not None and alt is not None and alt_fresh and (alt - pre_alt) >= min_rise:
+                    liftoff_detected = True
+                    break
+                await asyncio.sleep(0.1)
+
+            if not liftoff_detected:
+                if pre_alt is None:
+                    pending["failure_reason"] = (
+                        "Takeoff acknowledged by FC, but no fresh post-dispatch IN_AIR "
+                        "or valid altitude baseline/climb was observed within deadline."
+                    )
+                else:
+                    pending["failure_reason"] = "Takeoff acknowledged by FC, but no liftoff (IN_AIR) or climb observed within deadline."
+                await self._trigger_takeoff_timeout_land(command_id, pending)
+                if not pending["future"].done():
+                    pending["future"].set_result(False)
+                return
+
+            # Stage 2: keep takeoff hold until relative altitude reaches 90% of target
+            stage2_deadline = min(time.monotonic() + stage2_timeout_s, overall_deadline)
+            while time.monotonic() < stage2_deadline:
+                if command_id not in self._pending_pipeline_commands:
+                    return
+                fc = self.flight_controller
+                t = await fc.get_telemetry()
+                is_fresh_fn = getattr(fc, "_is_fresh", None)
+
+                mode_raw = getattr(t, "flight_mode", None)
+                mode_upper = (mode_raw or "").upper().replace("-", "_").replace(" ", "_")
+                if self._is_fc_attr_fresh("_flight_mode_ts", mode_raw not in (None, "", "disconnected")) and mode_upper not in ("GUIDED", "OFFBOARD"):
+                    logger.warning("Pilot takeover detected during takeoff Stage 2 (mode=%s); stopping monitor.", mode_raw)
+                    pending["failure_reason"] = f"Pilot takeover detected during takeoff (flight mode changed to {mode_raw})."
+                    if not pending["future"].done():
+                        pending["future"].set_result(False)
+                    return
+
+                alt = getattr(t, "altitude", None)
+                alt_ts = getattr(fc, "_altitude_ts", None)
+                alt_fresh = (
+                    isinstance(alt_ts, (int, float))
+                    and alt_ts > dispatch_ts
+                    and (not callable(is_fresh_fn) or is_fresh_fn(alt_ts))
+                )
+                if alt is not None and alt_fresh and float(alt) >= target_climb_alt:
                     if not pending["future"].done():
                         pending["future"].set_result(True)
                     return
                 await asyncio.sleep(0.1)
-            if pre_alt is None:
-                pending["failure_reason"] = (
-                    "Takeoff acknowledged by FC, but no fresh post-dispatch IN_AIR "
-                    "or valid altitude baseline/climb was observed within deadline."
-                )
-            else:
-                pending["failure_reason"] = "Takeoff acknowledged by FC, but no liftoff (IN_AIR) or climb observed within deadline."
+
+            pending["failure_reason"] = (
+                f"Takeoff lifted off, but relative altitude did not reach 90% of target "
+                f"({target_climb_alt:.2f}m) within deadline."
+            )
+            await self._trigger_takeoff_timeout_land(command_id, pending)
             if not pending["future"].done():
                 pending["future"].set_result(False)
         except asyncio.CancelledError:
