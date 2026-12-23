@@ -1,0 +1,7 @@
+# Simulation perception overlay
+# Uses AirSim bottom_center camera and reference PyTorch checkpoint;
+# increases startup stagger to 1.0s to serialize PyTorch GPU warmup across 4 drones on GTX 1650
+source: "airsim"
+weights: "models/garbage.pt"
+start_stagger_s: 1.0
+gfs_host: "127.0.0.1"
