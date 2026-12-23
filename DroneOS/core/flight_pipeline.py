@@ -191,6 +191,12 @@ class CommandWriter:
 
         except Exception as e:
             logger.error("CommandWriter failed to execute %s: %s", intent.action, e)
+            try:
+                err_msg = str(e).strip()
+                if err_msg and isinstance(getattr(intent, "params", None), dict):
+                    intent.params["_failure_reason"] = err_msg
+            except Exception:
+                pass
             return False
 
 
@@ -253,6 +259,14 @@ class FlightPipeline:
                 "FORMATION_EXEC_RESULT drone=%s action=%s success=%s",
                 vehicle, winning_intent.action.value, bool(result)
             )
+
+        if not result:
+            try:
+                reason = safe_intent.params.get("_failure_reason") if isinstance(getattr(safe_intent, "params", None), dict) else None
+                if reason and isinstance(getattr(winning_intent, "params", None), dict):
+                    winning_intent.params["_failure_reason"] = reason
+            except Exception:
+                pass
 
         if is_critical_manual_intent(winning_intent):
             if self.on_intent_result:

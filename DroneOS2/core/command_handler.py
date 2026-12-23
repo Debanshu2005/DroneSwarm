@@ -243,6 +243,13 @@ class CommandHandler:
         pending = self._pending_pipeline_commands.get(command_id)
         if not pending:
             return
+        if not success:
+            try:
+                failure_reason = intent.params.get("_failure_reason")
+                if failure_reason and not pending.get("failure_reason"):
+                    pending["failure_reason"] = str(failure_reason)
+            except Exception:
+                pass
         self._send_lifecycle(pending["sender_id"], pending["action"], "AIRSIM_RESULT",
                              reason=f"success={bool(success)}", cmd_id=pending["cmd_id"])
         if (
