@@ -73,7 +73,13 @@ async def test_detection_photo_and_disarmed_preview_over_real_relay(tmp_path, mo
         async with asyncio.timeout(5):
             while relay.transport is None:
                 await asyncio.sleep(0.02)
-        async with websockets.connect(f"ws://127.0.0.1:{ws_port}") as ws:
+            while True:
+                try:
+                    ws = await websockets.connect(f"ws://127.0.0.1:{ws_port}")
+                    break
+                except OSError:
+                    await asyncio.sleep(0.02)
+        async with ws:
             await ws.send(json.dumps({"type": "AUTH", "token": "test-camera-token"}))
             assert (await receive_type(ws, "AUTH_ACK"))["status"] == "ok"
             await pipeline._step()

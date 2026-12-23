@@ -35,11 +35,15 @@ flowchart TD
 
 ## 2. Test Execution Commands
 
-### 2.1 Complete Base Test Suite
-Run the full test suite for `DroneOS` (1,119 tests):
+### 2.1 Complete Base Test Suites
+Run the root and mirrored package suites separately:
 
 ```bash
-python -m pytest DroneOS/tests -q
+python -m pytest tests/ -q          # 442 passed, 4 skipped
+python -m pytest DroneOS/tests -q   # 1,226 passed, 118 skipped
+python -m pytest DroneOS1/tests -q  # 181 passed
+python -m pytest DroneOS2/tests -q  # 176 passed
+python -m pytest DroneOS3/tests -q  # 171 passed
 ```
 *Note: Tests marked `@pytest.mark.integration` or requiring live AirSim instances are automatically skipped when running offline.*
 
@@ -83,6 +87,9 @@ python -m pytest DroneOS3/tests/test_follower_recovery.py DroneOS3/tests/test_fo
 | `test_repulsion.py` | Electrostatic dynamic repulsion forces between adjacent aircraft |
 | `test_terminal_controller.py`| Natural language command parsing (NLP regex and trajectory generation) |
 | `test_messages.py` | Pydantic model serialization, validation, and HMAC signing |
+| `test_px4_takeoff_guided_and_arm.py` | ArduCopter GUIDED binding, liftoff/climb monitor, pilot takeover, LAND preemption |
+| `test_failure_reason_propagation.py` | Per-command `CommandWriter` exception propagation to `FAILED` lifecycle events |
+| `test_camera_photos.py` | Evidence/preview camera photo flow over real relay + GFS |
 
 ---
 
@@ -100,6 +107,17 @@ python scripts/test_formation_airsim.py
 # Test simulated collision avoidance and repulsion in 3D physics
 python scripts/test_collision_airsim.py
 ```
+
+### 4.2 ArduPilot SITL Take-Off Suite (Mission Planner)
+> **Simulation Only:** `sim/ardupilot_sitl/configs/` and `scripts/sitl_takeoff_test.py` modify SITL parameters (`SIM_GPS1_ENABLE`) and must **never** be run against a real drone or Raspberry Pi.
+
+See [sim/ardupilot_sitl/README.md](../../sim/ardupilot_sitl/README.md) for the exact Mission Planner, relay (`:8081`), and `DroneOS.main` commands. Running `python scripts/sitl_takeoff_test.py --ws-port 8081` verifies:
+- **a (x5):** Arm and take off to 2 m and 10 m with no auto-`LAND`.
+- **b (x5):** Arm in `LOITER`, then take off switches cleanly to `GUIDED` with no false pilot takeover.
+- **c (x5):** Switching to `LOITER` mid-climb reports `FAILED` pilot takeover with no `LAND` sent.
+- **d:** Climb timeout without mode change triggers auto-`LAND`.
+- **e:** `LAND` and `RTL` each preempt mid-climb takeoff.
+- **f:** With `SIM_GPS1_ENABLE=0` (`gps_valid=False` and `local_pos_valid=False`), takeoff is rejected with `FAILED` carrying the exact `"Cannot takeoff: neither a fresh 3D GPS fix nor a fresh valid local position (EKF) is available."` reason.
 
 ---
 

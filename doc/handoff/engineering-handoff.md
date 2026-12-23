@@ -2,15 +2,17 @@
 
 ## 1. Project Health & Current Status
 
-As of November 2026, the **PhoneOS Swarm** repository is fully operational and verified:
-- **Test Suite Status:** 1,119 tests passing in `DroneOS/tests` (118 skipped for live hardware/sim, 0 failures).
-- **Mirrored Test Parity:** Complete regression suites pass across all four mirrored packages (`DroneOS`, `DroneOS1`, `DroneOS2`, `DroneOS3`).
+As of December 2026 (`garbage-detection` branch), the **PhoneOS Swarm** repository is operational and verified across unit, integration, and ArduPilot SITL suites:
+- **Test Suite Status:**
+  - `tests/`: 442 passed, 4 skipped (0 failures).
+  - `DroneOS/tests/`: 1,226 passed, 118 skipped for live hardware/sim (0 failures).
+  - `DroneOS1/tests/`: 181 passed; `DroneOS2/tests/`: 176 passed; `DroneOS3/tests/`: 171 passed (0 failures).
 - **Core Capability:**
   - 4-drone autonomous formation flight (V, Diamond, Column, Line, Circle, Square, Grid, Echelon).
   - Autonomous mid-air self-healing for both anchor (leader) loss and follower loss.
-  - Full SITL simulation via Microsoft AirSim.
-  - Production hardware readiness on Raspberry Pi + Pixhawk PX4.
-  - Mobile Ground Control Station with live artificial horizons and NLP terminal.
+  - Full SITL simulation via Microsoft AirSim and Mission Planner ArduCopter SITL (`sim/ardupilot_sitl/`).
+  - Production hardware readiness on Raspberry Pi + Pixhawk (ArduPilot / PX4 via MAVSDK).
+  - Mobile Ground Control Station with live artificial horizons, garbage-detection alerts, and NLP terminal.
 
 ---
 
@@ -51,6 +53,11 @@ Any engineer modifying or maintaining this codebase must adhere to the following
 ### 3.3 Hover Guard & Partial Delivery Check
 - **Hover Guard:** Target-to-start clearance check is guarded with `is_hovering` (`math.hypot(s - e) < 0.5`), preventing advancing drones from being rejected when their predecessor is actively moving away.
 - **Partial Delivery:** When `reshape_on_follower and is_follower_death`, the partial delivery check is bypassed because active follower reshape operates with directed unicast / resends.
+
+### 3.4 Hardware Take-Off, GUIDED Mode, Preemption & Failure Reporting
+- **ArduCopter GUIDED & Take-Off (`adapters/px4_adapter.py`):** Entering `GUIDED` uses a mode-only MAVLink request (no zero-velocity Offboard stream) confirmed by a fresh heartbeat from the bound FC system/component (`autopilot=3`). `takeoff()` requires either a fresh 3D GPS fix (2D alone is rejected) or a fresh valid EKF local position (`local_pos_valid`); the legacy Offboard velocity takeoff path was removed.
+- **Two-Stage Take-Off Monitor (`core/command_handler.py`):** `FC_ACKNOWLEDGED` is emitted separately from `ACCEPTED`. Stage 1 waits up to 8 s for liftoff (`IN_AIR` or climb above baseline), and Stage 2 holds until 90% of target altitude within the 45 s command window. If the flight mode leaves `GUIDED`/`OFFBOARD` mid-climb (pilot takeover), monitoring stops without sending `LAND` and reports `FAILED`; if climb times out without mode change, auto-`LAND` is triggered unless `SAFETY`/`COLLISION` or pilot takeover is active.
+- **Protective Preemption & Failure Reason Propagation (`core/flight_pipeline.py`, `core/command_handler.py`):** `LAND`, `RTL`, `STOP`, and safety intents preempt active/blocked `TAKEOFF`. `CommandWriter` exceptions are captured per-intent (`_failure_reason`, tied to `_command_id`) and surfaced on the `FAILED` lifecycle message instead of a generic failure string, falling back to `"Flight-controller returned failure."` when no exception message exists.
 
 ---
 

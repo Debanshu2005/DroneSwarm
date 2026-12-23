@@ -60,8 +60,8 @@ flowchart TB
     end
 
     subgraph HAL["Hardware Abstraction Layer"]
-        PX4["PX4 Autopilot (Pixhawk via MAVSDK)"]
-        AirSim["Microsoft AirSim (Unreal Engine SITL)"]
+        PX4["ArduPilot / PX4 (Pixhawk via MAVSDK)"]
+        AirSim["Microsoft AirSim / ArduPilot SITL"]
     end
 
     Drone1 <-->|"Heartbeats and Telemetry"| Drone2
@@ -100,9 +100,9 @@ flowchart TB
 | **Mirrored Instances** | `DroneOS1/`, `DroneOS2/`, `DroneOS3/` | Independent runtime packages for multi-drone deployment | Zero cross-package imports |
 | **Mobile GCS** | `mobile/` | Ground Control Station UI with live telemetry, horizon, terminal | React 18, Vite, Capacitor 6, Leaflet, Lucide |
 | **Relay Bridge** | `relay/` | Bidirectional UDP $\leftrightarrow$ WebSocket communication bridge | Python, websockets, asyncio, hmac |
-| **Simulation** | `sim/`, `AirSim/` | 4-drone multi-agent SITL simulation in Unreal Engine | Microsoft AirSim, msgpack-rpc |
+| **Simulation** | `sim/`, `AirSim/` | 4-drone AirSim SITL & Mission Planner ArduPilot SITL (`sim/ardupilot_sitl/`) | Microsoft AirSim, ArduPilot SITL, msgpack-rpc |
 | **Deployment** | `deploy/` | Systemd service units, autostart, and setup automation | Bash, Systemd (Raspberry Pi OS) |
-| **Test Suites** | `DroneOS*/tests/` | 1,100+ comprehensive unit, integration, and property tests | pytest, pytest-asyncio, hypothesis |
+| **Test Suites** | `tests/`, `DroneOS*/tests/` | 2,190+ unit, integration, parity, and property tests | pytest, pytest-asyncio, hypothesis |
 
 ---
 

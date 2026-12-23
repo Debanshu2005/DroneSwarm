@@ -56,16 +56,15 @@ flowchart TD
 
 ---
 
-### 2.3 MAVSDK Serial Connection & Pre-Arm Failures
-- **Symptom:** `px4_adapter.py` logs `ConnectionRefusedError` or fails during `arm()`.
+### 2.3 MAVSDK Serial Connection, Pre-Arm & Take-Off Failures
+- **Symptom:** `px4_adapter.py` logs `ConnectionRefusedError`, fails during `arm()`/`takeoff()`, or reports `FAILED` during climb.
 - **Diagnostic Checklist:**
   1. **Dialout Permissions:** Confirm user `pi` belongs to group `dialout` (`sudo usermod -a -G dialout pi`).
-  2. **Baudrate Mismatch:** Confirm `px4_connection_string` in `configs/flight.yaml` matches Pixhawk's `SER_TEL2_BAUD` parameter (typically `115200` or `921600`).
-  3. **Pixhawk Pre-Arm Sensors:** PX4 refuses to arm if:
-     - Compass or accelerometer calibration is missing.
-     - GPS satellite lock is below threshold ($< 10$ satellites or HDOP $> 2.0$).
-     - Kill switch or hardware safety switch is engaged.
-  4. Inspect `journalctl -u phoneos-drone1 -f` for MAVSDK status text messages emitted directly by Pixhawk.
+  2. **Baudrate Mismatch:** Confirm `px4_connection_string` in `configs/flight.yaml` matches Pixhawk's serial baudrate (typically `115200` or `921600`).
+  3. **ArduPilot GCS Failsafe (`PreArm: GCS failsafe on` / `Arm: GCS failsafe on`):** ArduCopter requires continuous MAVLink heartbeats from the configured `SYSID_MYGCS` when `FS_GCS_ENABLE > 0`. PhoneOS/relay WebSocket heartbeats do not satisfy this check; verify the Pi/GCS MAVLink link and `SYSID_MYGCS` directly on the flight controller.
+  4. **No GPS / EKF Local Position Indoors:** `takeoff()` rejects with `"Cannot takeoff: neither a fresh 3D GPS fix nor a fresh valid local position (EKF) is available."` when neither a 3D GPS fix (2D alone is insufficient) nor a valid EKF local position is present.
+  5. **Pilot Takeover During Climb:** If the mode changes away from `GUIDED` (`OFFBOARD` in MAVSDK) during climb, DroneOS intentionally stops monitoring without sending `LAND` and reports `FAILED` (`Pilot takeover detected during takeoff`).
+  6. **Pixhawk Pre-Arm Sensors:** Ensure compass/accel calibration, GPS lock, and hardware safety switch are satisfied. Inspect `journalctl -u phoneos-drone1 -f` for FC `status_text` messages.
 
 ---
 
