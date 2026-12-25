@@ -18,10 +18,14 @@
 
 ## Mobile App Simulation
 
+The React / Capacitor Ground Control Station (`mobile/`) connects concurrently to all four drone relays over WebSocket (`ws://127.0.0.1:8081`–`8084`) to display live flight telemetry, artificial horizons, command lifecycle stages (`SENDING` → `FC_ACKNOWLEDGED` → `ACCEPTED` / `FAILED`), swarm formation controls, NLP terminal commands, and live garbage-detection map markers with evidence photos. See the [GCS User Guide](doc/guides/gcs-user-guide.md).
+
 https://github.com/user-attachments/assets/426d9305-4a38-4753-a019-aa2a98f3f77d
 
 
 ## AirSim Simulation
+
+Software-In-The-Loop (SITL) 3D physics simulation of the 4-drone swarm (`Drone1`–`Drone4`) in Unreal Engine / Microsoft AirSim (`sim/launch_sim.bat`). Demonstrates coordinated takeoff, multi-shape formation flight (`V`, `DIAMOND`, `COLUMN`, `LINE`, `CIRCLE`, `SQUARE`, `GRID`, `ECHELON`), 3D collision avoidance, and autonomous mid-air self-healing when a drone is killed (`sim/kill_drone.bat`). See the [AirSim Simulation Guide](doc/guides/airsim-simulation-guide.md).
 
 https://github.com/user-attachments/assets/2d395b28-e228-4414-940b-b1ef0afa5692
 
