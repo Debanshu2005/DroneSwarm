@@ -4,7 +4,7 @@ setlocal
 set DRONE_NUM=%1
 if "%DRONE_NUM%"=="" (
     echo Usage: sim\kill_drone.bat ^<1^|2^|3^|4^>
-    echo Example: sim\kill_drone.bat 3    (kills Drone 3)
+    echo Example: sim\kill_drone.bat 3    ^(kills Drone 3^)
     exit /b 1
 )
 
@@ -37,11 +37,11 @@ echo ======================================================================
 echo Killing %VEHICLE_NAME% (disarming in AirSim and stopping DroneOS %DRONE_NUM% node)...
 echo ======================================================================
 
-rem 1. Disarm in AirSim (cuts motors)
-python -c "import airsim; c = airsim.MultirotorClient(); c.confirmConnection(); c.armDisarm(False, '%VEHICLE_NAME%')" 2>nul
+rem 1. Kill Python processes on that drone's ports (WS, UDP, Relay)
+powershell -NoProfile -Command "$ports = %WS_PORT%, %UDP_PORT%, %RELAY_PORT%; $pids = [System.Collections.Generic.HashSet[int]]::new(); foreach ($line in (netstat -ano)) { if ($line -notmatch '^\s*(TCP|UDP)\s+') { continue }; $cols = $line -split '\s+' | Where-Object { $_ }; foreach ($p in $ports) { if ($cols[1] -match (':' + $p + '$')) { [void]$pids.Add([int]$cols[-1]) } } }; foreach ($pidVal in $pids) { $proc = Get-Process -Id $pidVal -ErrorAction SilentlyContinue; if ($proc -and $proc.ProcessName -like 'python*') { Stop-Process -Id $proc.Id -Force; Write-Host ('Stopped ' + '%VEHICLE_NAME%' + ' process PID ' + $proc.Id) } }"
 
-rem 2. Kill Python processes on that drone's ports (WS, UDP, Relay)
-powershell -NoProfile -Command "$ports = %WS_PORT%, %UDP_PORT%, %RELAY_PORT%; foreach ($line in (netstat -ano)) { if ($line -notmatch '^\s*(TCP|UDP)\s+') { continue }; $cols = $line -split '\s+' | Where-Object { $_ }; foreach ($p in $ports) { if ($cols[1] -match \":$p$\") { $proc = Get-Process -Id ([int]$cols[-1]) -ErrorAction SilentlyContinue; if ($proc -and $proc.ProcessName -eq 'python') { Stop-Process -Id $proc.Id -Force; Write-Host ('Stopped ' + '%VEHICLE_NAME%' + ' process PID ' + $proc.Id) } } } }"
+rem 2. Disarm in AirSim (cuts motors) after node is stopped
+python -c "import airsim; c = airsim.MultirotorClient(); c.confirmConnection(); c.armDisarm(False, '%VEHICLE_NAME%')" 2>nul
 
 echo.
 echo %VEHICLE_NAME% has been killed!

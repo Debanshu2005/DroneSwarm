@@ -26,14 +26,31 @@ https://github.com/user-attachments/assets/426d9305-4a38-4753-a019-aa2a98f3f77d
 https://github.com/user-attachments/assets/2d395b28-e228-4414-940b-b1ef0afa5692
 
 
-## Garbage detection model
+## Garbage Detection Model
 
+PhoneOS Swarm runs an onboard **YOLO26n** aerial litter detector (`models/garbage.pt`, 2.39M parameters, 121 layers, 5.4 GFLOPs) trained on the **UAVVaste** dataset (772 aerial images, 3,718 `rubbish` annotations; 540 train / 116 val / 116 test) to detect ground waste from UAVs in real time, project detections to WGS84 ground coordinates, and fuse multi-drone sightings via the Global Fusion Service (GFS) onto the Mobile GCS map.
 
-<img width="640" height="360" alt="image" src="https://github.com/user-attachments/assets/e0555f12-ff9d-403a-b340-f6dd1811f708" />
+| Metric (`1280×1280` official test split) | Score |
+|---|---:|
+| **Precision** | **91.84%** |
+| **Recall** | **78.50%** |
+| **mAP@50** | **83.62%** |
+| **mAP@50–95** | **51.30%** |
+| **Inference Latency** | **21.4 ms / image** (GTX 1650) |
 
+- **Onboard Perception & Safety Gating:** `PerceptionPipeline` (`DroneOS/perception/`) filters detections with altitude/tilt gates, 3D peer exclusion (preventing neighboring drones from being misclassified as litter), temporal confirmation, and ONNX Runtime edge inference on Raspberry Pi (`DRONEOS_PERCEPTION=1`).
+- **Evidence Photos & Swarm Map:** Confirmed detections capture stamped evidence frames and publish deduplicated GPS markers through `relay.py` and GFS to the GCS Map View.
+- **Full Details:** See [Aerial Garbage Detection & Swarm Mapping Guide](doc/guides/garbage-detection.md) and [ML Model & Training Pipeline](doc/architecture/ml-model-and-training-pipeline.md).
 
+<p align="center">
+  <img width="640" height="360" alt="Onboard garbage detection preview" src="https://github.com/user-attachments/assets/e0555f12-ff9d-403a-b340-f6dd1811f708" />
+</p>
+<p align="center"><em>Onboard YOLO26n rubbish detection bounding box output.</em></p>
 
-<img width="2712" height="1220" alt="image" src="https://github.com/user-attachments/assets/79712a78-e35f-41d9-82da-444368882881" />
+<p align="center">
+  <img width="2712" height="1220" alt="Swarm garbage detection and GCS map view" src="https://github.com/user-attachments/assets/79712a78-e35f-41d9-82da-444368882881" />
+</p>
+<p align="center"><em>End-to-end aerial detection, WGS84 geolocation, and live GCS map visualization.</em></p>
 
 
 
