@@ -25,6 +25,18 @@ https://github.com/user-attachments/assets/426d9305-4a38-4753-a019-aa2a98f3f77d
 
 https://github.com/user-attachments/assets/2d395b28-e228-4414-940b-b1ef0afa5692
 
+
+## Garbage detection model
+
+
+<img width="640" height="360" alt="image" src="https://github.com/user-attachments/assets/e0555f12-ff9d-403a-b340-f6dd1811f708" />
+
+
+
+<img width="2712" height="1220" alt="image" src="https://github.com/user-attachments/assets/79712a78-e35f-41d9-82da-444368882881" />
+
+
+
 ---
 
 > [!TIP]
