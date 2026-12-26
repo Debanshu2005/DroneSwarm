@@ -53,6 +53,7 @@ flowchart TD
   4. `[coord] Max heals reached (3/3)`
      - **Cause:** Aircraft has already healed 3 times during this battery session.
      - **Fix:** Land or power-cycle the aircraft to reset the session heal counter.
+  5. **AirSim kill script timing (`sim\kill_drone.bat <N>`):** Run `sim\kill_drone.bat 3` from a **separate terminal** and confirm `Stopped Drone3 process PID ...` is printed. Wait ~14 s (`dead_missed_beats: 4` + `heal_after_dead_s: 10.0` s) for surviving drones to transition `SUSPECT -> DEAD` and trigger healing.
 
 ---
 
@@ -92,5 +93,15 @@ flowchart TD
      ```
   2. **Firewall:** Windows Defender or Linux `ufw` may block incoming connections on ports `8080`-`8084`. Add an inbound rule allowing TCP traffic on these ports.
   3. **Authentication Token:** If `RELAY_AUTH_TOKEN` is set on the companion computer, ensure the same token is entered in **Settings** on the GCS.
+
+---
+
+### 2.6 Garbage Detection & Perception Issues
+- **Symptom:** Logs show `perception_status: DISABLED` or `VEHICLE_NOT_ARMED`.
+  - **Cause & Fix:** Ensure `DRONEOS_PERCEPTION=1` (or `--perception` on `start_drone*.py`). Perception gates only emit confirmed detections while the vehicle is `ARMED` and within configured altitude/tilt bounds (`configs/perception.yaml`).
+- **Symptom:** Local detections appear on one drone, but fused swarm markers are missing on the GCS map.
+  - **Cause & Fix:** Confirm `python -m gfs.service` (or `gfs.service` on Pi) is running and its UDP inbox port matches `gfs_port` in `configs/perception.yaml`.
+- **Symptom:** Detector fails to initialize on Raspberry Pi.
+  - **Cause & Fix:** Verify `models/garbage.pt` (or the configured ONNX model path) exists and `onnxruntime` is installed in `.venv-pi`.
 
 <!-- Author: Debanshu Sarkar (@Debanshu2005) | https://github.com/Debanshu2005/DroneSwarm -->

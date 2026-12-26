@@ -2,7 +2,7 @@
 
 ## 1. Project Health & Current Status
 
-As of December 2026 (`garbage-detection` branch), the **PhoneOS Swarm** repository is operational and verified across unit, integration, and ArduPilot SITL suites:
+As of December 2026 (`main` branch, including merged `garbage-detection` work), the **PhoneOS Swarm** repository is operational and verified across unit, integration, and ArduPilot SITL suites:
 - **Test Suite Status:**
   - `tests/`: 442 passed, 4 skipped (0 failures).
   - `DroneOS/tests/`: 1,226 passed, 118 skipped for live hardware/sim (0 failures).
@@ -58,6 +58,12 @@ Any engineer modifying or maintaining this codebase must adhere to the following
 - **ArduCopter GUIDED & Take-Off (`adapters/px4_adapter.py`):** Entering `GUIDED` uses a mode-only MAVLink request (no zero-velocity Offboard stream) confirmed by a fresh heartbeat from the bound FC system/component (`autopilot=3`). `takeoff()` requires either a fresh 3D GPS fix (2D alone is rejected) or a fresh valid EKF local position (`local_pos_valid`); the legacy Offboard velocity takeoff path was removed.
 - **Two-Stage Take-Off Monitor (`core/command_handler.py`):** `FC_ACKNOWLEDGED` is emitted separately from `ACCEPTED`. Stage 1 waits up to 8 s for liftoff (`IN_AIR` or climb above baseline), and Stage 2 holds until 90% of target altitude within the 45 s command window. If the flight mode leaves `GUIDED`/`OFFBOARD` mid-climb (pilot takeover), monitoring stops without sending `LAND` and reports `FAILED`; if climb times out without mode change, auto-`LAND` is triggered unless `SAFETY`/`COLLISION` or pilot takeover is active.
 - **Protective Preemption & Failure Reason Propagation (`core/flight_pipeline.py`, `core/command_handler.py`):** `LAND`, `RTL`, `STOP`, and safety intents preempt active/blocked `TAKEOFF`. `CommandWriter` exceptions are captured per-intent (`_failure_reason`, tied to `_command_id`) and surfaced on the `FAILED` lifecycle message instead of a generic failure string, falling back to `"Flight-controller returned failure."` when no exception message exists.
+- **AirSim Failure Injection (`sim/kill_drone.bat`, `sim/kill_drone4.bat`):** Stops the target drone's Python node and relay processes on its reserved ports *before* calling `armDisarm(False)` in AirSim so the 10 Hz pipeline cannot override disarming.
+
+### 3.5 Aerial Garbage Detection & Perception (`DroneOS/perception/`, `gfs/`)
+- **Trained Model (`models/garbage.pt`):** YOLO26n (2,389,735 parameters, 121 layers, 5.4 GFLOPs) trained on UAVVaste (`0: rubbish`; 772 images, 3,718 annotations). Official `1280×1280` test split: **91.84%** precision, **78.50%** recall, **83.62%** mAP@50, **51.30%** mAP@50–95 (21.4 ms/image on GTX 1650).
+- **Onboard Pipeline:** `PerceptionPipeline` applies armed, altitude, and tilt gates, 3D CPA peer exclusion (filtering neighboring drones), temporal confirmation, ONNX Runtime edge inference (`DRONEOS_PERCEPTION=1`), and evidence photo capture (`camera_photos.py`).
+- **Geolocation & Swarm Fusion:** Detections are projected to WGS84 coordinates and sent via UDP to `gfs.service` (Global Fusion Service) and `relay.py` to publish deduplicated markers and photos to the Mobile GCS. See [Aerial Garbage Detection Guide](../guides/garbage-detection.md) and [ML Model & Training Pipeline](../architecture/ml-model-and-training-pipeline.md).
 
 ---
 

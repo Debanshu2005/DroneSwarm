@@ -90,6 +90,8 @@ python -m pytest DroneOS3/tests/test_follower_recovery.py DroneOS3/tests/test_fo
 | `test_px4_takeoff_guided_and_arm.py` | ArduCopter GUIDED binding, liftoff/climb monitor, pilot takeover, LAND preemption |
 | `test_failure_reason_propagation.py` | Per-command `CommandWriter` exception propagation to `FAILED` lifecycle events |
 | `test_camera_photos.py` | Evidence/preview camera photo flow over real relay + GFS |
+| `test_perception_pipeline.py` / `test_perception_detector.py` | YOLO26n / ONNX detector wrapper, armed/altitude/tilt gates, temporal confirmation |
+| `test_gfs_fusion.py` / `test_peer_exclusion_3d_comprehensive.py` | Multi-drone GFS marker fusion and 3D CPA peer exclusion |
 
 ---
 
